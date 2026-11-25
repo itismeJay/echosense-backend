@@ -1,4 +1,4 @@
-"""Migration 0022: LOW is pushed by default; schools with custom push levels keep them."""
+"""Migrations 0022 (LOW pushed by default) and 0024 (LOW off by default again)."""
 
 import logging
 
@@ -69,8 +69,8 @@ def test_low_added_only_to_schools_on_the_old_default(disposable_database, monke
     custom_school = _school(url, "High Only School", ["HIGH"])
     assert _levels(url, default_school) == ["HIGH", "MEDIUM"]
 
-    _upgrade_to(url, "head", monkeypatch)
-    assert _revision(url) == _alembic_head()
+    _upgrade_to(url, "20261113_0022", monkeypatch)
+    assert _revision(url) == "20261113_0022"
     assert _levels(url, default_school) == ["HIGH", "MEDIUM", "LOW"]
     assert _levels(url, custom_school) == ["HIGH"]
     new_school = _school(url, "New School")
@@ -80,6 +80,50 @@ def test_low_added_only_to_schools_on_the_old_default(disposable_database, monke
     assert _levels(url, default_school) == ["HIGH", "MEDIUM"]
     assert _levels(url, custom_school) == ["HIGH"]
 
-    _upgrade_to(url, "head", monkeypatch)
-    _upgrade_to(url, "head", monkeypatch)
+    _upgrade_to(url, "20261113_0022", monkeypatch)
+    _upgrade_to(url, "20261113_0022", monkeypatch)
     assert _levels(url, default_school) == ["HIGH", "MEDIUM", "LOW"]
+
+
+def test_0024_turns_low_back_off_but_keeps_admin_choices(disposable_database, monkeypatch):
+    url = disposable_database
+    _upgrade_to(url, "20261113_0023", monkeypatch)
+    default_school = _school(url, "Default School")
+    chosen_school = _school(url, "Chose Low School")
+    high_only = _school(url, "High Only School", ["HIGH"])
+    assert _levels(url, default_school) == ["HIGH", "MEDIUM", "LOW"]
+    _execute(
+        url,
+        "INSERT INTO audit_logs (action, resource, school_id, metadata) "
+        "VALUES ('UPDATE_SCHOOL_SETTINGS', 'school_settings', :id, "
+        "CAST(:meta AS jsonb))",
+        id=chosen_school,
+        meta='{"changed_fields": ["push_levels"]}',
+    )
+
+    _upgrade_to(url, "head", monkeypatch)
+    assert _revision(url) == _alembic_head()
+    assert _levels(url, default_school) == ["HIGH", "MEDIUM"]
+    assert _levels(url, chosen_school) == ["HIGH", "MEDIUM", "LOW"]
+    assert _levels(url, high_only) == ["HIGH"]
+    assert _levels(url, _school(url, "New School")) == ["HIGH", "MEDIUM"]
+    [(needs_review_default,)] = _execute(
+        url,
+        "SELECT column_default FROM information_schema.columns "
+        "WHERE table_name = 'alerts' AND column_name = 'needs_review'",
+    )
+    assert needs_review_default == "false"
+
+    _downgrade_to(url, "20261113_0023", monkeypatch)
+    assert _levels(url, default_school) == ["HIGH", "MEDIUM", "LOW"]
+    assert _levels(url, high_only) == ["HIGH"]
+    assert not _execute(
+        url,
+        "SELECT 1 FROM information_schema.columns "
+        "WHERE table_name = 'alerts' AND column_name = 'needs_review'",
+    )
+
+    _upgrade_to(url, "head", monkeypatch)
+    _upgrade_to(url, "head", monkeypatch)
+    assert _levels(url, default_school) == ["HIGH", "MEDIUM"]
+    assert _levels(url, chosen_school) == ["HIGH", "MEDIUM", "LOW"]

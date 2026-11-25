@@ -23,6 +23,7 @@ SCHOOL_REQUIRED = "Enter a school to manage its settings"
 # PushDecision.reason values, stored in alerts.push_last_error when a push is skipped.
 OUTSIDE_SCHOOL_HOURS = "outside_school_hours"
 SEVERITY_PUSH_DISABLED = "severity_push_disabled"
+NEEDS_REVIEW = "needs_review"
 
 
 async def get_school_settings(db: AsyncSession, school_id: UUID) -> SchoolSettings:

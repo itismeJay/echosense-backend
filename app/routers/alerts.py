@@ -39,7 +39,7 @@ from app.services.audit import (
     record_audit_event,
 )
 from app.services.school_access import scope_alert_query
-from app.services.school_settings import decide_push, get_school_settings
+from app.services.school_settings import NEEDS_REVIEW, decide_push, get_school_settings
 from typing import List, Optional
 from sqlalchemy.orm import selectinload
 
@@ -205,6 +205,9 @@ def alert_request_fingerprint(alert: AlertCreate) -> str:
     """Hash every canonical request field except untrusted legacy location."""
 
     payload = alert.model_dump(mode="python", exclude=FINGERPRINT_EXCLUDED_FIELDS)
+    if not payload.get("needs_review"):
+        # Keep fingerprints of requests sent before the field existed unchanged.
+        payload.pop("needs_review", None)
     canonical = _canonical_fingerprint_value(payload)
     encoded = json.dumps(
         canonical,
@@ -357,6 +360,7 @@ async def create_alert(
         post_trigger_seconds=alert.post_trigger_seconds,
         trigger_timestamp=alert.trigger_timestamp,
         test_mode=alert.test_mode,
+        needs_review=alert.needs_review,
         delivery_status="stored",
         request_fingerprint=request_fingerprint,
         push_status="pending",
@@ -407,6 +411,13 @@ async def create_alert(
         select(Alert).where(Alert.id == new_alert.id).options(*alert_load_options())
     )
     new_alert = result.scalar_one()
+
+    if new_alert.needs_review:
+        # Possible but uncertain: saved for review on the dashboard, never pushed.
+        new_alert.push_status = "skipped"
+        new_alert.push_last_error = NEEDS_REVIEW
+        await db.commit()
+        return hydrate_alert(new_alert)
 
     if new_alert.school_id is not None:
         school_settings = await get_school_settings(db, new_alert.school_id)
@@ -581,6 +592,7 @@ async def get_alerts(
     language: Optional[LanguageCode] = None,
     duration_gate: Optional[str] = None,
     status: AlertReviewStatus | None = None,
+    needs_review: bool | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     skip: int = Query(default=0, ge=0),
@@ -591,6 +603,8 @@ async def get_alerts(
     query = scope_alert_query(select(Alert), current_user, school_id)
     if status is not None:
         query = query.where(Alert.status == status)
+    if needs_review is not None:
+        query = query.where(Alert.needs_review.is_(needs_review))
     if date_from is not None:
         query = query.where(Alert.created_at >= _aware(date_from))
     if date_to is not None:

@@ -42,6 +42,13 @@ bearer JWT authentication remains separate for frontend and admin routes.
 - `event_end_timestamp`: timezone-aware timestamp not earlier than the start
 
 `test_mode` defaults to false. `TEST` and `test_mode=true` must appear together.
+
+`needs_review` (top level, default false) marks a possible but uncertain detection. The
+older form, the string `needs_review:true` inside `severity_evidence.supporting_evidence`,
+is also accepted and sets it to true. A `needs_review` alert is stored and returned in alert
+responses (`needs_review: true`, `push_status: "skipped"`), but is never pushed. `GET /alerts/`
+accepts `?needs_review=true|false`. A false value is left out of the duplicate fingerprint,
+so retries of requests sent before the field existed still match.
 Test ingestion also requires `ECHOSENSE_ALLOW_TEST_ALERTS=true`; it is false by
 default and on the declared Render service.
 

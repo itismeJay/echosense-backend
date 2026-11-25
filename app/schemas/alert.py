@@ -158,6 +158,9 @@ BoundedEvidenceString = Annotated[
 ]
 
 
+NEEDS_REVIEW_MARKER = "needs_review:true"
+
+
 class SeverityEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -345,6 +348,8 @@ class AlertCreate(BaseModel):
     post_trigger_seconds: Optional[float] = Field(default=None, ge=0.0, le=3600.0)
     trigger_timestamp: Optional[datetime] = None
     test_mode: bool = False
+    # Possible but uncertain detection: stored for review on the dashboard, never pushed.
+    needs_review: bool = False
     confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     duration: Optional[float] = Field(default=None, ge=0.0, le=3600.0)
     location: Optional[str] = Field(default="Classroom", max_length=200)
@@ -447,6 +452,16 @@ class AlertCreate(BaseModel):
             raise ValueError("TEST trigger_type requires test_mode=true")
         if self.trigger_type != TriggerType.TEST and self.test_mode:
             raise ValueError("test_mode=true requires trigger_type=TEST")
+        return self
+
+    @model_validator(mode="after")
+    def accept_legacy_needs_review_marker(self):
+        # Older edges flag it only as "needs_review:true" in supporting_evidence.
+        if (
+            self.severity_evidence is not None
+            and NEEDS_REVIEW_MARKER in self.severity_evidence.supporting_evidence
+        ):
+            self.needs_review = True
         return self
 
     @model_validator(mode="after")
@@ -566,6 +581,7 @@ class AlertResponse(BaseModel):
     post_trigger_seconds: Optional[float] = None
     trigger_timestamp: Optional[datetime] = None
     test_mode: bool = False
+    needs_review: bool = False
     delivery_status: str = "stored"
     push_status: Optional[
         Literal["pending", "accepted", "partial", "rejected", "failed", "skipped"]
