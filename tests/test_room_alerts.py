@@ -168,11 +168,11 @@ async def test_a_super_admin_inside_the_school_sees_every_room(client, school, t
 # --- push ----------------------------------------------------------------------------
 
 
-async def test_push_goes_to_the_rooms_teachers_plus_admins_and_counselors(school, two_alerts):
-    school_wide = {TOKENS["alpha_admin"], TOKENS["alpha_counselor"]}
-
-    assert two_alerts["pushed_a"] == school_wide | {TOKENS["alpha_staff"]}
-    assert two_alerts["pushed_b"] == school_wide | {TOKENS["room_b_teacher"]}
+async def test_a_medium_push_goes_only_to_the_rooms_adviser(school, two_alerts):
+    # MEDIUM: the room's teacher (adviser) only. HIGH adds counselors
+    # (tests/test_panel_revisions.py); admins are not pushed alerts.
+    assert two_alerts["pushed_a"] == {TOKENS["alpha_staff"]}
+    assert two_alerts["pushed_b"] == {TOKENS["room_b_teacher"]}
 
 
 async def test_a_room_a_teacher_is_never_pushed_a_room_b_alert(school, two_alerts):

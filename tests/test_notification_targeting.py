@@ -29,7 +29,8 @@ def _alert_payload(event_id=None) -> dict:
     payload = finalized_alert_fields(event_id)
     payload.update(
         {
-            "severity": "medium",
+            # HIGH reaches the school's counselors (MEDIUM only the room's teachers).
+            "severity": "high",
             "confidence": 0.82,
             "duration": 1.1,
             "location": "Controlled Test Room",
@@ -56,9 +57,9 @@ async def _add_users(*tokens: str | None) -> list[User]:
             User(
                 email=f"notification-user-{index}@example.test",
                 hashed_password="synthetic-hash",
-                # School-wide recipients; teachers get only their rooms' alerts
-                # (tests/test_room_alerts.py).
-                role="admin" if index == 1 else "counselor",
+                # Counselors are pushed every HIGH alert of the school; teachers only
+                # their rooms' (tests/test_room_alerts.py, tests/test_panel_revisions.py).
+                role="counselor",
                 push_token=token,
                 school_id=school_id,
             )

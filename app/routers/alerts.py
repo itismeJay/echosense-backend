@@ -29,7 +29,7 @@ from app.schemas.alert import (
     normalize_term,
 )
 from app.notifications.push import send_expo_pushes
-from app.routers.auth import require_admin_or_counselor, require_alert_reviewer
+from app.routers.auth import require_alert_reviewer
 from app.services.notification_recipients import resolve_notification_recipients
 from app.services.device_auth import authenticate_edge_device
 from app.services.audit import (
@@ -39,7 +39,12 @@ from app.services.audit import (
     record_audit_event,
 )
 from app.services.school_access import scope_alert_query
-from app.services.school_settings import NEEDS_REVIEW, decide_push, get_school_settings
+from app.services.school_settings import (
+    NEEDS_REVIEW,
+    SEVERITY_PUSH_DISABLED,
+    decide_push,
+    get_school_settings,
+)
 from typing import List, Optional
 from sqlalchemy.orm import selectinload
 
@@ -208,6 +213,10 @@ def alert_request_fingerprint(alert: AlertCreate) -> str:
     if not payload.get("needs_review"):
         # Keep fingerprints of requests sent before the field existed unchanged.
         payload.pop("needs_review", None)
+    if not payload.get("action_needed") or alert._action_needed_from_marker:
+        # Same for action_needed, including when it was only read from supporting_evidence.
+        payload.pop("action_needed", None)
+        payload.pop("action_needed_reason", None)
     canonical = _canonical_fingerprint_value(payload)
     encoded = json.dumps(
         canonical,
@@ -361,6 +370,8 @@ async def create_alert(
         trigger_timestamp=alert.trigger_timestamp,
         test_mode=alert.test_mode,
         needs_review=alert.needs_review,
+        action_needed=alert.action_needed,
+        action_needed_reason=alert.action_needed_reason if alert.action_needed else None,
         delivery_status="stored",
         request_fingerprint=request_fingerprint,
         push_status="pending",
@@ -419,11 +430,20 @@ async def create_alert(
         await db.commit()
         return hydrate_alert(new_alert)
 
+    # HIGH or action_needed: adviser and counselors. MEDIUM: adviser only. LOW: never.
+    escalate = new_alert.action_needed or new_alert.severity.upper() == "HIGH"
+    if not escalate and new_alert.severity.upper() == "LOW":
+        new_alert.push_status = "skipped"
+        new_alert.push_last_error = SEVERITY_PUSH_DISABLED
+        await db.commit()
+        return hydrate_alert(new_alert)
+
     if new_alert.school_id is not None:
         school_settings = await get_school_settings(db, new_alert.school_id)
         decision = decide_push(
             school_settings,
-            new_alert.severity,
+            # action_needed is pushed like HIGH whatever its level.
+            "HIGH" if new_alert.action_needed else new_alert.severity,
             new_alert.event_start_timestamp
             or new_alert.trigger_timestamp
             or datetime.now(timezone.utc),
@@ -443,6 +463,7 @@ async def create_alert(
         school_id=new_alert.school_id,
         for_alert=True,
         classroom_id=new_alert.classroom_id,
+        include_counselors=escalate,
     )
     if not recipients.controlled_test_mode or recipients.failure_reason is None:
         asyncio.create_task(
@@ -465,13 +486,23 @@ async def create_alert(
     return hydrate_alert(new_alert)
 
 
+def _analytics_query(current_user, school_id: UUID | None, classroom_id: UUID | None):
+    """Report data on alerts the user can see: a teacher only their assigned rooms,
+    admins and counselors their whole school, optionally one classroom."""
+    query = scope_alert_query(select(Alert), current_user, school_id)
+    if classroom_id is not None:
+        query = query.where(Alert.classroom_id == classroom_id)
+    return query
+
+
 @router.get("/analytics/categories", response_model=AlertAnalyticsResponse)
 async def get_category_analytics(
     school_id: UUID | None = None,
+    classroom_id: UUID | None = None,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(require_admin_or_counselor),
+    current_user=Depends(require_alert_reviewer),
 ):
-    result = await db.execute(scope_alert_query(select(Alert), current_user, school_id))
+    result = await db.execute(_analytics_query(current_user, school_id, classroom_id))
     alerts = result.scalars().all()
 
     by_category: dict = {}
@@ -552,14 +583,15 @@ def _period_stats(alerts: list) -> PeriodStats:
 @router.get("/analytics/summary", response_model=AlertSummaryResponse)
 async def get_summary_analytics(
     school_id: UUID | None = None,
+    classroom_id: UUID | None = None,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(require_admin_or_counselor),
+    current_user=Depends(require_alert_reviewer),
 ):
     now = datetime.now(timezone.utc)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     week_start = today_start - timedelta(days=today_start.weekday())
 
-    all_result = await db.execute(scope_alert_query(select(Alert), current_user, school_id))
+    all_result = await db.execute(_analytics_query(current_user, school_id, classroom_id))
     all_alerts = all_result.scalars().all()
 
     today_alerts = [
@@ -593,6 +625,7 @@ async def get_alerts(
     duration_gate: Optional[str] = None,
     status: AlertReviewStatus | None = None,
     needs_review: bool | None = None,
+    action_needed: bool | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     skip: int = Query(default=0, ge=0),
@@ -605,6 +638,8 @@ async def get_alerts(
         query = query.where(Alert.status == status)
     if needs_review is not None:
         query = query.where(Alert.needs_review.is_(needs_review))
+    if action_needed is not None:
+        query = query.where(Alert.action_needed.is_(action_needed))
     if date_from is not None:
         query = query.where(Alert.created_at >= _aware(date_from))
     if date_to is not None:
@@ -674,6 +709,14 @@ async def review_alert(
         alert.status = body.status
         alert.review_outcome = new_outcome
         alert.review_note = new_note
+        # The first person to mark it handled is its acknowledger; back to active clears it.
+        newly_acknowledged = body.status != "active" and alert.acknowledged_at is None
+        if body.status == "active":
+            alert.acknowledged_by_user_id = None
+            alert.acknowledged_at = None
+        elif newly_acknowledged:
+            alert.acknowledged_by_user_id = current_user.id
+            alert.acknowledged_at = datetime.now(timezone.utc)
         await record_audit_event(
             db,
             request,
@@ -691,12 +734,16 @@ async def review_alert(
                 "previous_outcome": previous_outcome,
                 "new_outcome": new_outcome,
                 "has_note": new_note is not None,
+                "acknowledged": newly_acknowledged,
             },
             school_id=alert.school_id,
         )
         await db.commit()
     result = await db.execute(
-        select(Alert).where(Alert.id == alert_id).options(*alert_load_options())
+        select(Alert)
+        .where(Alert.id == alert_id)
+        .options(*alert_load_options())
+        .execution_options(populate_existing=True)
     )
     return hydrate_alert(result.scalar_one())
 

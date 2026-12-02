@@ -50,9 +50,11 @@ receipts or prove phone delivery.
 **Deployment**: Render.com via `render.yaml`. Build command is `pip install -r requirements.txt`; `DATABASE_URL` and `SECRET_KEY` are injected as env vars.
 
 **Per-room alerts** (`classroom_teachers`, migration 0017): a teacher (`role=staff`) sees only alerts
-of their assigned classrooms (`scope_alert_query`) and is pushed only those
-(`resolve_notification_recipients(for_alert=True, classroom_id=...)`); admins and counselors keep the
-whole school. `PUT /users/{id}/classrooms` replaces a teacher's rooms (audited
+of their assigned classrooms (`scope_alert_query`, also for `/alerts/analytics/*`); admins and
+counselors see the whole school. Push (migration 0025, `docs/alert_contract.md`): HIGH or
+`action_needed` → the room's teachers + the school's counselors; MEDIUM → the room's teachers only;
+LOW and `needs_review` never; admins are not pushed. `acknowledged_by`/`acknowledged_at` are set on the
+first review out of `active`. `PUT /users/{id}/classrooms` replaces a teacher's rooms (audited
 `ASSIGN_TEACHER_CLASSROOMS`); classroom responses list `teachers`.
 
 **Password reset**: `POST /users/{id}/reset-password` (admins; super admins inside a school) sets a

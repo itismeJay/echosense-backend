@@ -410,30 +410,32 @@ async def test_push_levels_without_low_skip_low_but_store_it(
 
 
 @pytest.mark.asyncio
-async def test_push_levels_with_low_push_low(client, prevent_external_notifications):
+async def test_low_is_never_pushed_even_with_low_in_push_levels(
+    client, prevent_external_notifications
+):
     await _set_school_settings(push_levels=["HIGH", "MEDIUM", "LOW"])
 
     low = await client.post("/alerts/", json=_alert("low"))
     high = await client.post("/alerts/", json=_alert("high"))
 
     assert low.status_code == 200 and high.status_code == 200
-    assert low.json()["push_status"] != "skipped"
+    assert low.json()["push_status"] == "skipped"
     stored_low = await _stored_alert(low.json()["id"])
-    assert stored_low.push_last_error != "severity_push_disabled"
+    assert stored_low.push_last_error == "severity_push_disabled"
     pushed_severities = [call.args[2] for call in prevent_external_notifications.await_args_list]
-    assert pushed_severities == ["LOW", "HIGH"]
+    assert pushed_severities == ["HIGH"]
 
 
 @pytest.mark.asyncio
-async def test_school_can_turn_on_low_pushes(client, prevent_external_notifications):
+async def test_low_only_push_levels_push_nothing(client, prevent_external_notifications):
     await _set_school_settings(push_levels=["LOW"])
 
     low = await client.post("/alerts/", json=_alert("low"))
     high = await client.post("/alerts/", json=_alert("high"))
 
-    assert [call.args[2] for call in prevent_external_notifications.await_args_list] == ["LOW"]
+    assert prevent_external_notifications.await_count == 0
     assert high.json()["push_status"] == "skipped"
-    assert low.json()["push_status"] != "skipped"
+    assert low.json()["push_status"] == "skipped"
 
 
 @pytest.mark.asyncio

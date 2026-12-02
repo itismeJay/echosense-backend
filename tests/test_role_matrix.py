@@ -54,11 +54,12 @@ SCHOOL_SETTINGS = [
 REPORTS = [
     ("GET", "/reports"),
     ("POST", "/reports"),
-    ("GET", "/alerts/analytics/categories"),
-    ("GET", "/alerts/analytics/summary"),
 ]
 
+# Teachers get these too, limited to their assigned rooms.
 EVERYONE = [
+    ("GET", "/alerts/analytics/categories"),
+    ("GET", "/alerts/analytics/summary"),
     ("GET", "/alerts/"),
     ("GET", "/logs/"),
     ("GET", "/logs/stats"),

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Sequence
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -17,6 +17,8 @@ from app.notifications.tokens import (
 )
 
 logger = logging.getLogger(__name__)
+
+COUNSELOR_ROLE = "counselor"
 
 
 @dataclass(frozen=True)
@@ -195,15 +197,21 @@ def _log_selection(selection: RecipientSelection) -> None:
     )
 
 
-def _room_recipients(query, classroom_id: UUID | None):
-    """Teachers only for their assigned classroom; everyone else in the school as before."""
+def _alert_recipients(query, classroom_id: UUID | None, *, include_counselors: bool):
+    """The classroom's adviser(s) (its assigned teachers), plus the school's counselors
+    when ``include_counselors``. Admins are not pushed alerts."""
 
-    assigned_teachers = select(ClassroomTeacher.user_id).where(
-        ClassroomTeacher.classroom_id == classroom_id
-    )
-    if classroom_id is None:
-        return query.where(User.role.notin_(ROOM_SCOPED_ROLES))
-    return query.where(or_(User.role.notin_(ROOM_SCOPED_ROLES), User.id.in_(assigned_teachers)))
+    who = []
+    if classroom_id is not None:
+        advisers = select(ClassroomTeacher.user_id).where(
+            ClassroomTeacher.classroom_id == classroom_id
+        )
+        who.append(and_(User.role.in_(ROOM_SCOPED_ROLES), User.id.in_(advisers)))
+    if include_counselors:
+        who.append(User.role == COUNSELOR_ROLE)
+    if not who:
+        return query.where(false())
+    return query.where(or_(*who))
 
 
 async def resolve_notification_recipients(
@@ -212,12 +220,14 @@ async def resolve_notification_recipients(
     school_id: UUID | None = None,
     for_alert: bool = False,
     classroom_id: UUID | None = None,
+    include_counselors: bool = True,
     emit_log: bool = True,
 ) -> RecipientSelection:
     """Who receives a push.
 
-    For an alert (``for_alert``): the school's admins and counselors, plus the teachers
-    assigned to the alert's classroom. Without ``for_alert`` (diagnostics, provider
+    For an alert (``for_alert``): the teachers assigned to the alert's classroom (its
+    advisers), plus the school's counselors when ``include_counselors`` (HIGH or
+    action_needed). Without ``for_alert`` (diagnostics, provider
     tests) every user of the school with a token is selected, as before. Controlled test
     mode always targets its one configured user.
     """
@@ -227,7 +237,7 @@ async def resolve_notification_recipients(
         if school_id is not None:
             query = query.where(User.school_id == school_id)
         if for_alert:
-            query = _room_recipients(query, classroom_id)
+            query = _alert_recipients(query, classroom_id, include_counselors=include_counselors)
         result = await db.execute(query)
         users = list(result.scalars().all())
         tokens: list[str] = []

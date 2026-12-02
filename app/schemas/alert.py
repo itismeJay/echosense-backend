@@ -10,6 +10,7 @@ from pydantic import (
     AliasChoices,
     BaseModel,
     ConfigDict,
+    PrivateAttr,
     Field,
     field_validator,
     model_validator,
@@ -159,6 +160,9 @@ BoundedEvidenceString = Annotated[
 
 
 NEEDS_REVIEW_MARKER = "needs_review:true"
+ACTION_NEEDED_MARKER = "action_needed:true"
+ACTION_NEEDED_REASON_PREFIX = "action_needed_reason:"
+MAX_ACTION_NEEDED_REASON_LENGTH = 200
 
 
 class SeverityEvidence(BaseModel):
@@ -302,6 +306,7 @@ class UnlistedTermResponse(BaseModel):
 
 class AlertCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    _action_needed_from_marker: bool = PrivateAttr(default=False)
 
     event_id: UUID
     schema_version: int = Field(ge=1, strict=True)
@@ -350,6 +355,12 @@ class AlertCreate(BaseModel):
     test_mode: bool = False
     # Possible but uncertain detection: stored for review on the dashboard, never pushed.
     needs_review: bool = False
+    # Edge A8: needs prompt action (threat, self-harm, repeated HIGH). Pushed to the
+    # classroom's adviser and the school's counselors.
+    action_needed: bool = False
+    action_needed_reason: Optional[str] = Field(
+        default=None, max_length=MAX_ACTION_NEEDED_REASON_LENGTH
+    )
     confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     duration: Optional[float] = Field(default=None, ge=0.0, le=3600.0)
     location: Optional[str] = Field(default="Classroom", max_length=200)
@@ -465,6 +476,29 @@ class AlertCreate(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def accept_action_needed_marker(self):
+        # Edges without the top-level field flag it only in supporting_evidence.
+        if self.action_needed or self.severity_evidence is None:
+            return self
+        supporting = self.severity_evidence.supporting_evidence
+        if ACTION_NEEDED_MARKER not in supporting:
+            return self
+        self.action_needed = True
+        if self.action_needed_reason is None:
+            reason = next(
+                (
+                    item[len(ACTION_NEEDED_REASON_PREFIX) :].strip()
+                    for item in supporting
+                    if item.startswith(ACTION_NEEDED_REASON_PREFIX)
+                ),
+                "",
+            )
+            self.action_needed_reason = reason[:MAX_ACTION_NEEDED_REASON_LENGTH] or None
+        # Not part of the request as sent: kept out of the duplicate fingerprint.
+        self._action_needed_from_marker = True
+        return self
+
+    @model_validator(mode="after")
     def require_matching_severity_evidence_level(self):
         if self.severity_evidence is not None and self.severity_evidence.level != self.severity:
             raise ValueError("severity_evidence.level must match severity")
@@ -536,6 +570,14 @@ class AlertCreate(BaseModel):
         return self
 
 
+class AcknowledgedBy(BaseModel):
+    """Who marked the alert reviewed/resolved. Users have no display name; name is the email."""
+
+    id: int
+    name: str
+    role: str
+
+
 class AlertResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -582,6 +624,8 @@ class AlertResponse(BaseModel):
     trigger_timestamp: Optional[datetime] = None
     test_mode: bool = False
     needs_review: bool = False
+    action_needed: bool = False
+    action_needed_reason: Optional[str] = None
     delivery_status: str = "stored"
     push_status: Optional[
         Literal["pending", "accepted", "partial", "rejected", "failed", "skipped"]
@@ -594,6 +638,8 @@ class AlertResponse(BaseModel):
     status: str
     review_outcome: Optional[str] = None
     review_note: Optional[str] = None
+    acknowledged_by: Optional[AcknowledgedBy] = None
+    acknowledged_at: Optional[datetime] = None
     created_at: datetime
     transcribed_text: Optional[str] = None
     detected_words: Optional[List[str]] = None
@@ -627,8 +673,24 @@ class AlertResponse(BaseModel):
             data = {
                 field: getattr(value, field, None)
                 for field in cls.model_fields
-                if field not in {"severity_level", "review_notice", "unlisted_terms"}
+                if field
+                not in {
+                    "severity_level",
+                    "review_notice",
+                    "unlisted_terms",
+                    "acknowledged_by",
+                }
             }
+            acknowledger = getattr(value, "acknowledged_by_user", None)
+            data["acknowledged_by"] = (
+                {
+                    "id": acknowledger.id,
+                    "name": acknowledger.email,
+                    "role": "super_admin" if acknowledger.is_super_admin else acknowledger.role,
+                }
+                if acknowledger is not None
+                else None
+            )
             all_terms = list(data.get("matched_terms") or [])
             data["matched_terms"] = [
                 term for term in all_terms if getattr(term, "term_id", None) is not None
