@@ -13,7 +13,7 @@ from app.models.school import School
 from app.models.user import User
 from app.services.device_claims import normalize_claim_code
 from tests.conftest import auth_headers
-from tests.test_multi_room_management import _alert_payload, rooms  # noqa: F401
+from tests.test_multi_room_management import _alert_payload, add_adviser, rooms  # noqa: F401
 from tests.test_room_alerts import school  # noqa: F401
 
 
@@ -153,6 +153,7 @@ async def test_full_flow_claim_then_activate_returns_key_once(
     # One-time: the codes are spent and the key is never handed out again.
     again = await _activate(unauthenticated_edge_client, box)
     assert again.status_code == 401
+    await add_adviser(rooms, "alpha_staff", "a102")
     reclaim = await _claim(client, admin, rooms["a102"], box)
     assert reclaim.status_code == 400
 
@@ -294,6 +295,7 @@ async def test_activation_refused_for_disabled_box_and_inactive_school(
 
 @pytest.mark.asyncio
 async def test_move_within_school_only(client, unauthenticated_edge_client, super_headers, rooms):
+    await add_adviser(rooms, "alpha_staff", "a102")
     box = (await _provision(client, super_headers))[0]
     admin = auth_headers(rooms["alpha_admin"])
     device_id = (await _claim(client, admin, rooms["a101"], box)).json()["id"]

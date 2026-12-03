@@ -465,6 +465,15 @@ async def create_alert(
         classroom_id=new_alert.classroom_id,
         include_counselors=escalate,
     )
+    if not recipients.controlled_test_mode and not recipients.tokens:
+        # Old data (a room with a device but no adviser, no counselor, no phone tokens):
+        # the alert stays saved and visible; the sender records it as skipped.
+        logger.warning(
+            "[PUSH_NO_RECIPIENT] alert_id=%s classroom_id=%s severity=%s",
+            new_alert.id,
+            new_alert.classroom_id,
+            new_alert.severity,
+        )
     if not recipients.controlled_test_mode or recipients.failure_reason is None:
         asyncio.create_task(
             send_expo_pushes(

@@ -170,7 +170,9 @@ async def test_deleted_actor_foreign_key_is_set_null_but_snapshot_remains(
     client,
     identities,
 ):
-    staff = identities["staff"]
+    # The counselor: the staff member is the test room's only adviser and the room has a
+    # device, so deleting them is refused (tests/test_adviser_coverage.py).
+    staff = identities["counselor"]
     login = await client.post(
         "/auth/login",
         json={"email": staff["email"], "password": staff["password"]},
@@ -187,7 +189,7 @@ async def test_deleted_actor_foreign_key_is_set_null_but_snapshot_remains(
     login_event = next(event for event in events if event.action == "LOGIN")
     assert login_event.actor_user_id is None
     assert login_event.actor_email == staff["email"]
-    assert login_event.actor_role == "staff"
+    assert login_event.actor_role == "counselor"
 
 
 @pytest.mark.asyncio

@@ -202,7 +202,19 @@ There are no WebSockets or server-sent events; clients poll.
 | LOW | nobody (even if the school's push levels include LOW) |
 | `needs_review: true` | nobody (wins over `action_needed`) |
 
-School admins are not pushed alerts. The school's push levels and school hours still
+School admins are not pushed alerts. So that a room's alerts always reach someone:
+
+- A device cannot be added, claimed, assigned or moved into a classroom with no adviser
+  (409, "Classroom X has no adviser. Assign a teacher to it before adding a device…").
+- The last adviser of a classroom that has a device cannot be removed from it
+  (`PUT /users/{id}/classrooms`) or deleted (`DELETE /users/{id}`) (409).
+- `GET /classrooms/notification-warnings` (admins: their school; super admins:
+  `?school_id=` or all) lists `classroom_without_adviser` (a room with a device but no
+  adviser, from older data) and `school_without_counselor`, each with a `message`, e.g.
+  "Classroom 2 has no adviser: alerts won't notify anyone".
+- If an alert still finds no recipient, it is saved and visible as usual, its push is
+  recorded as skipped (`no_valid_recipients`), and the backend logs
+  `[PUSH_NO_RECIPIENT] alert_id=<id> classroom_id=<id> severity=<level>`. The school's push levels and school hours still
 apply; an `action_needed` alert is checked against the HIGH push level. A skipped push is
 `push_status: "skipped"` with the reason in `push_last_error`.
 

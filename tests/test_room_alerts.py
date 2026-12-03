@@ -234,6 +234,10 @@ async def test_assigning_rooms_is_listed_and_audited(client, school):
 
 async def test_removing_every_room_hides_the_teachers_alerts(client, school, two_alerts):
     teacher = school["alpha_staff"]
+    # A101 has a device, so it needs another adviser before its only one can leave.
+    await _assign(
+        client, school["alpha_admin"], school["unassigned_teacher"]["id"], [school["a101"]]
+    )
 
     response = await _assign(client, school["alpha_admin"], teacher["id"], [])
 

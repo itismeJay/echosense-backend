@@ -12,15 +12,24 @@ from app.models.classroom import Classroom
 from app.models.school import School
 from app.models.user import User
 from app.routers.auth import require_admin
-from app.schemas.classroom import ClassroomCreate, ClassroomResponse, ClassroomUpdate
+from app.schemas.classroom import (
+    ClassroomCreate,
+    ClassroomResponse,
+    ClassroomUpdate,
+    NotificationWarning,
+)
 from app.services.audit import (
     AuditAction,
     AuditResource,
     AuditStatus,
     record_audit_event,
 )
-from app.services.classroom_teachers import teachers_by_classroom
-from app.services.school_access import is_global_admin, require_school_access
+from app.services.classroom_teachers import notification_warnings, teachers_by_classroom
+from app.services.school_access import (
+    is_global_admin,
+    require_school_access,
+    resolve_school_scope,
+)
 
 router = APIRouter(prefix="/classrooms", tags=["Classrooms"])
 
@@ -140,6 +149,19 @@ async def list_classrooms(
     classrooms = list((await db.execute(query)).scalars().unique().all())
     teachers = await teachers_by_classroom(db, [classroom.id for classroom in classrooms])
     return [_classroom_response(classroom, teachers.get(classroom.id)) for classroom in classrooms]
+
+
+@router.get("/notification-warnings", response_model=list[NotificationWarning])
+async def list_notification_warnings(
+    school_id: UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Rooms with a device but no adviser, and schools with no counselor: their alerts
+    would notify nobody, or only the adviser. Admins: their school. Super admins: the
+    school they entered, or every school."""
+
+    return await notification_warnings(db, resolve_school_scope(current_user, school_id))
 
 
 @router.get("/{classroom_id}", response_model=ClassroomResponse)

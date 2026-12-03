@@ -38,6 +38,18 @@ def _alert_payload(device_code: str, event_id=None, **overrides) -> dict:
     return payload
 
 
+async def add_adviser(context: dict, user_key: str, classroom_key: str) -> None:
+    """Make a context user a teacher of one more room (a device needs an adviser there)."""
+    async with AsyncSessionLocal() as session:
+        user = await session.get(User, context[user_key]["id"])
+        session.add(
+            ClassroomTeacher(
+                user_id=user.id, classroom_id=context[classroom_key], school_id=user.school_id
+            )
+        )
+        await session.commit()
+
+
 async def _create_school_context() -> dict:
     async with AsyncSessionLocal() as session:
         alpha = School(name="School Alpha")
@@ -399,6 +411,7 @@ async def test_historical_attribution_and_idempotent_replay_survive_move(
     prevent_external_notifications,
 ):
     admin_headers = auth_headers(rooms["alpha_admin"])
+    await add_adviser(rooms, "alpha_staff", "a102")
     created = await client.post(
         "/devices",
         json={

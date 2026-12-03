@@ -23,7 +23,11 @@ from app.routers.auth import (
     pwd_context,
     require_admin,
 )
-from app.services.classroom_teachers import classroom_ids_by_user, set_teacher_classrooms
+from app.services.classroom_teachers import (
+    classroom_ids_by_user,
+    require_advisers_remain,
+    set_teacher_classrooms,
+)
 from app.services.temporary_password import generate_temporary_password
 from app.services.notification_recipients import resolve_notification_recipients
 from app.notifications.push import (
@@ -376,6 +380,8 @@ async def delete_user(
             raise HTTPException(status_code=403, detail="School access denied")
     target_email = user.email
     target_role = user.role
+    rooms = await classroom_ids_by_user(db, [user.id])
+    await require_advisers_remain(db, user.id, rooms.get(user.id, []))
     await db.delete(user)
     await record_audit_event(
         db,
