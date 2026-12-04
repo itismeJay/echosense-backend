@@ -128,7 +128,7 @@ async def test_scan_flow_stores_deduped_sorted_result(
         assert "never-stored" not in repr(stored.wifi_last_scan)
         assert all(set(n) == {"ssid", "signal", "security", "known"} for n in stored.wifi_last_scan)
         audit = await session.scalar(
-            select(AuditLog).where(AuditLog.action == "SCAN_WIFI_NETWORKS")
+            select(AuditLog).where(AuditLog.action_done == "SCAN_WIFI_NETWORKS")
         )
         assert audit is not None
 

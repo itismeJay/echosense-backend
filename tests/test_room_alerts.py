@@ -224,8 +224,8 @@ async def test_assigning_rooms_is_listed_and_audited(client, school):
         events = (
             await session.scalars(
                 select(AuditLog)
-                .where(AuditLog.action == "ASSIGN_TEACHER_CLASSROOMS")
-                .where(AuditLog.target == "no-room-teacher@school.test")
+                .where(AuditLog.action_done == "ASSIGN_TEACHER_CLASSROOMS")
+                .where(AuditLog.affected_item_name == "no-room-teacher@school.test")
             )
         ).all()
     # The second call changed nothing, so it wrote no audit event.

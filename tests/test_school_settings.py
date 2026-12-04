@@ -52,7 +52,7 @@ async def _seed_global_terms(*texts: str) -> list[int]:
 async def _audit(action: str) -> list[AuditLog]:
     async with AsyncSessionLocal() as session:
         result = await session.execute(
-            select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id)
+            select(AuditLog).where(AuditLog.action_done == action).order_by(AuditLog.id)
         )
         return list(result.scalars().all())
 
@@ -117,10 +117,10 @@ async def test_school_admin_edits_only_own_school_and_it_is_audited(client, org_
 
     [event] = await _audit("UPDATE_SCHOOL_SETTINGS")
     assert event.school_id == org_identities["school_a_id"]
-    assert event.actor_email == "admin_a@org.test"
-    assert event.metadata_json["changed_fields"] == ["push_levels", "school_hours", "sensitivity"]
-    assert event.metadata_json["previous_values"]["push_levels"] == ["HIGH", "MEDIUM"]
-    assert event.metadata_json["new_values"]["sensitivity"] == "strict"
+    assert event.done_by_email == "admin_a@org.test"
+    assert event.extra_details["changed_fields"] == ["push_levels", "school_hours", "sensitivity"]
+    assert event.extra_details["previous_values"]["push_levels"] == ["HIGH", "MEDIUM"]
+    assert event.extra_details["new_values"]["sensitivity"] == "strict"
 
 
 @pytest.mark.asyncio
@@ -229,7 +229,7 @@ async def test_school_words_and_disabled_global_words_are_per_school(client, org
     assert all(term["enabled_for_school"] for term in b_terms.json()["global_terms"])
     assert b_terms.json()["school_terms"] == []
 
-    assert [event.target for event in await _audit("ADD_SCHOOL_TERM")] == ["local word"]
+    assert [event.affected_item_name for event in await _audit("ADD_SCHOOL_TERM")] == ["local word"]
     [disabled_event] = await _audit("DISABLE_GLOBAL_TERM")
     assert disabled_event.school_id == org_identities["school_a_id"]
 
@@ -284,7 +284,7 @@ async def test_a_school_cannot_delete_another_schools_word(client, org_identitie
 
     assert foreign.status_code == 404
     assert own.status_code == 204
-    assert [event.target for event in await _audit("DELETE_SCHOOL_TERM")] == ["a only"]
+    assert [event.affected_item_name for event in await _audit("DELETE_SCHOOL_TERM")] == ["a only"]
 
 
 # --- push decision -------------------------------------------------------------------

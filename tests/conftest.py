@@ -130,19 +130,19 @@ def reset_login_rate_limiter():
 async def isolated_database():
     async with engine.begin() as connection:
         await connection.execute(
-            text("ALTER TABLE audit_logs DISABLE TRIGGER trg_audit_logs_prevent_truncate")
+            text("ALTER TABLE activity_log DISABLE TRIGGER trg_activity_log_prevent_truncate")
         )
         await connection.execute(
             text(
                 """
-                TRUNCATE TABLE reports, audit_logs, alert_matched_terms, slur_dictionary,
+                TRUNCATE TABLE reports, activity_log, alert_matched_terms, slur_dictionary,
                     system_settings, alerts, edge_devices, users, classrooms, schools
                 RESTART IDENTITY CASCADE
                 """
             )
         )
         await connection.execute(
-            text("ALTER TABLE audit_logs ENABLE TRIGGER trg_audit_logs_prevent_truncate")
+            text("ALTER TABLE activity_log ENABLE TRIGGER trg_activity_log_prevent_truncate")
         )
 
     async with AsyncSessionLocal() as session:

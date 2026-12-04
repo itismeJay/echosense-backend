@@ -324,12 +324,12 @@ async def test_acknowledged_by_is_recorded_shared_and_audited(
         events = (
             await session.scalars(
                 select(AuditLog)
-                .where(AuditLog.action == "REVIEW_ALERT")
-                .where(AuditLog.resource_id == str(alert_id))
+                .where(AuditLog.action_done == "REVIEW_ALERT")
+                .where(AuditLog.affected_item_id == str(alert_id))
                 .order_by(AuditLog.id)
             )
         ).all()
-    assert [event.metadata_json["acknowledged"] for event in events] == [True, False, False, True]
+    assert [event.extra_details["acknowledged"] for event in events] == [True, False, False, True]
 
 
 async def test_another_school_cannot_acknowledge(client, unauthenticated_edge_client, school):

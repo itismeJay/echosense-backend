@@ -44,7 +44,7 @@ async def test_list_authorization_and_request_id(client, identities):
     assert body["page"] == 1
     assert body["page_size"] == 25
     assert body["total"] == 2
-    assert {item["action"] for item in body["items"]} == {"PERMISSION_DENIED"}
+    assert {item["action_done"] for item in body["items"]} == {"PERMISSION_DENIED"}
 
 
 @pytest.mark.asyncio
@@ -73,23 +73,23 @@ async def test_export_authorization_and_csv_contract(client, identities):
 
     rows = list(csv.reader(io.StringIO(admin.text)))
     assert rows[0] == [
-        "occurred_at",
-        "actor_email",
-        "actor_role",
-        "action",
-        "resource",
-        "resource_id",
-        "target",
-        "status",
-        "description",
-        "ip_address",
-        "user_agent",
-        "request_id",
+        "Date and time",
+        "Done by (email)",
+        "Role",
+        "Action",
+        "Affected item",
+        "Affected item ID",
+        "Affected item name",
+        "Result",
+        "Details",
+        "IP address",
+        "Browser or app",
+        "Request ID",
     ]
     assert len(rows) == 3
 
     events = await _audit_events()
-    assert [event.action for event in events].count("EXPORT_AUDIT_LOGS") == 1
+    assert [event.action_done for event in events].count("EXPORT_AUDIT_LOGS") == 1
 
 
 @pytest.mark.asyncio
@@ -113,19 +113,19 @@ async def test_successful_and_failed_login_create_exactly_one_safe_event(
     assert failed.json()["detail"] == "Invalid credentials"
 
     events = await _audit_events()
-    assert [event.action for event in events].count("LOGIN") == 1
-    assert [event.action for event in events].count("LOGIN_FAILED") == 1
-    failed_event = next(event for event in events if event.action == "LOGIN_FAILED")
-    assert failed_event.actor_email == admin["email"]
-    assert failed_event.actor_user_id is None
-    assert failed_event.description == "Login attempt failed."
+    assert [event.action_done for event in events].count("LOGIN") == 1
+    assert [event.action_done for event in events].count("LOGIN_FAILED") == 1
+    failed_event = next(event for event in events if event.action_done == "LOGIN_FAILED")
+    assert failed_event.done_by_email == admin["email"]
+    assert failed_event.done_by_user_id is None
+    assert failed_event.details == "Login attempt failed."
 
     serialised = json.dumps(
         [
             {
-                "description": event.description,
-                "target": event.target,
-                "metadata": event.metadata_json,
+                "description": event.details,
+                "target": event.affected_item_name,
+                "metadata": event.extra_details,
             }
             for event in events
         ]
@@ -157,12 +157,12 @@ async def test_user_create_delete_are_atomic_and_actor_snapshot_survives(
     assert deleted.status_code == 204
 
     events = await _audit_events()
-    assert [event.action for event in events] == ["CREATE_USER", "DELETE_USER"]
-    assert all(event.actor_user_id == identities["admin"]["id"] for event in events)
-    assert all(event.actor_email == identities["admin"]["email"] for event in events)
-    assert events[0].resource_id == user_id
-    assert events[0].metadata_json == {"role": "staff", "is_super_admin": False}
-    assert events[1].target == "temporary.teacher@school.test"
+    assert [event.action_done for event in events] == ["CREATE_USER", "DELETE_USER"]
+    assert all(event.done_by_user_id == identities["admin"]["id"] for event in events)
+    assert all(event.done_by_email == identities["admin"]["email"] for event in events)
+    assert events[0].affected_item_id == user_id
+    assert events[0].extra_details == {"role": "staff", "is_super_admin": False}
+    assert events[1].affected_item_name == "temporary.teacher@school.test"
 
 
 @pytest.mark.asyncio
@@ -186,10 +186,10 @@ async def test_deleted_actor_foreign_key_is_set_null_but_snapshot_remains(
     assert deleted.status_code == 204
 
     events = await _audit_events()
-    login_event = next(event for event in events if event.action == "LOGIN")
-    assert login_event.actor_user_id is None
-    assert login_event.actor_email == staff["email"]
-    assert login_event.actor_role == "counselor"
+    login_event = next(event for event in events if event.action_done == "LOGIN")
+    assert login_event.done_by_user_id is None
+    assert login_event.done_by_email == staff["email"]
+    assert login_event.done_by_role == "counselor"
 
 
 @pytest.mark.asyncio
@@ -230,14 +230,14 @@ async def test_monitored_term_and_settings_changes_are_audited_without_heartbeat
     assert heartbeat.status_code == 200
 
     events = await _audit_events()
-    assert [event.action for event in events] == [
+    assert [event.action_done for event in events] == [
         "ADD_MONITORED_TERM",
         "DELETE_MONITORED_TERM",
         "UPDATE_SCHOOL_SETTINGS",
     ]
     settings_event = events[-1]
     assert str(settings_event.school_id) == school_id
-    assert settings_event.metadata_json == {
+    assert settings_event.extra_details == {
         "changed_fields": ["sensitivity"],
         "new_values": {"sensitivity": "strict"},
         "previous_values": {"sensitivity": "normal"},
@@ -255,9 +255,9 @@ async def test_report_generation_is_audited(client, identities):
 
     events = await _audit_events()
     assert len(events) == 1
-    assert events[0].action == "GENERATE_REPORT"
-    assert events[0].actor_role == "counselor"
-    assert events[0].metadata_json["total_incidents"] == 0
+    assert events[0].action_done == "GENERATE_REPORT"
+    assert events[0].done_by_role == "counselor"
+    assert events[0].extra_details["total_incidents"] == 0
 
 
 async def _seed_filter_events() -> list[datetime]:
@@ -325,7 +325,7 @@ async def test_sorting_pagination_search_and_field_filters(client, identities):
     assert newest.status_code == 200
     assert newest.json()["total"] == 4
     assert newest.json()["total_pages"] == 2
-    assert [item["action"] for item in newest.json()["items"]] == [
+    assert [item["action_done"] for item in newest.json()["items"]] == [
         "PERMISSION_DENIED",
         "UPDATE_SETTINGS",
     ]
@@ -334,7 +334,7 @@ async def test_sorting_pagination_search_and_field_filters(client, identities):
         "/audit-logs?sort_order=asc",
         headers=headers,
     )
-    assert [item["action"] for item in ascending.json()["items"]] == [
+    assert [item["action_done"] for item in ascending.json()["items"]] == [
         "LOGIN",
         "ADD_MONITORED_TERM",
         "UPDATE_SETTINGS",
@@ -342,7 +342,7 @@ async def test_sorting_pagination_search_and_field_filters(client, identities):
     ]
 
     second_page = await client.get("/audit-logs?page=2&page_size=2", headers=headers)
-    assert [item["action"] for item in second_page.json()["items"]] == [
+    assert [item["action_done"] for item in second_page.json()["items"]] == [
         "ADD_MONITORED_TERM",
         "LOGIN",
     ]
@@ -350,18 +350,18 @@ async def test_sorting_pagination_search_and_field_filters(client, identities):
     cases = [
         ("search=term%20alpha", "ADD_MONITORED_TERM"),
         ("search=%25", "UPDATE_SETTINGS"),
-        ("actor_email=admin%40school.test", None),
-        ("actor_role=admin", None),
-        ("action=LOGIN", "LOGIN"),
-        ("resource=Security", "PERMISSION_DENIED"),
-        ("status=FAILURE", "PERMISSION_DENIED"),
+        ("done_by_email=admin%40school.test", None),
+        ("done_by_role=admin", None),
+        ("action_done=LOGIN", "LOGIN"),
+        ("affected_item_type=Security", "PERMISSION_DENIED"),
+        ("result=FAILURE", "PERMISSION_DENIED"),
     ]
     for query, expected_action in cases:
         response = await client.get(f"/audit-logs?{query}", headers=headers)
         assert response.status_code == 200
         assert response.json()["total"] >= 1
         if expected_action:
-            assert {item["action"] for item in response.json()["items"]} == {expected_action}
+            assert {item["action_done"] for item in response.json()["items"]} == {expected_action}
 
 
 @pytest.mark.asyncio
@@ -376,7 +376,7 @@ async def test_date_filters_and_invalid_query_values(client, identities):
         headers=headers,
     )
     assert filtered.status_code == 200
-    assert [item["action"] for item in filtered.json()["items"]] == [
+    assert [item["action_done"] for item in filtered.json()["items"]] == [
         "UPDATE_SETTINGS",
         "ADD_MONITORED_TERM",
     ]
@@ -388,7 +388,7 @@ async def test_date_filters_and_invalid_query_values(client, identities):
         "page_size=0",
         "page_size=101",
         "sort_order=sideways",
-        "status=MAYBE",
+        "result=MAYBE",
     ]
     for query in invalid_queries:
         response = await client.get(f"/audit-logs?{query}", headers=headers)
@@ -402,32 +402,32 @@ async def test_api_response_uses_contract_and_audit_records_are_not_mutable(
 ):
     await _seed_filter_events()
     headers = auth_headers(identities["admin"])
-    listed = await client.get("/audit-logs?action=LOGIN", headers=headers)
+    listed = await client.get("/audit-logs?action_done=LOGIN", headers=headers)
     assert listed.status_code == 200
     item = listed.json()["items"][0]
     assert list(item) == [
         "id",
-        "occurred_at",
-        "actor_user_id",
-        "actor_email",
-        "actor_role",
-        "action",
-        "resource",
-        "resource_id",
-        "target",
-        "status",
-        "description",
+        "done_at",
+        "done_by_user_id",
+        "done_by_email",
+        "done_by_role",
+        "action_done",
+        "affected_item_type",
+        "affected_item_id",
+        "affected_item_name",
+        "result",
+        "details",
         "ip_address",
-        "user_agent",
+        "browser_or_app",
         "request_id",
-        "metadata",
-        "created_at",
+        "extra_details",
+        "saved_at",
     ]
     assert item["id"].isdigit()
-    assert item["actor_user_id"].isdigit()
-    assert item["occurred_at"].endswith("Z")
-    assert item["created_at"].endswith("Z")
-    assert item["metadata"] == {}
+    assert item["done_by_user_id"].isdigit()
+    assert item["done_at"].endswith("Z")
+    assert item["saved_at"].endswith("Z")
+    assert item["extra_details"] == {}
 
     update = await client.put(
         f"/audit-logs/{item['id']}",
@@ -466,13 +466,13 @@ async def test_csv_escaping_and_export_filters(client, identities):
         await session.commit()
 
     exported = await client.get(
-        "/audit-logs/export?action=LOGIN",
+        "/audit-logs/export?action_done=LOGIN",
         headers=auth_headers(identities["admin"]),
     )
     assert exported.status_code == 200
     rows = list(csv.DictReader(io.StringIO(exported.text)))
     assert len(rows) == 1
-    assert rows[0]["action"] == "LOGIN"
-    assert rows[0]["target"] == "'=SUM(1,1)"
-    assert rows[0]["description"] == 'Description with a "quote", comma, and newline removed.'
-    assert "metadata" not in rows[0]
+    assert rows[0]["Action"] == "LOGIN"
+    assert rows[0]["Affected item name"] == "'=SUM(1,1)"
+    assert rows[0]["Details"] == 'Description with a "quote", comma, and newline removed.'
+    assert "Extra details" not in rows[0]

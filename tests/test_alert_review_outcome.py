@@ -111,16 +111,18 @@ async def test_outcome_change_is_audited_without_the_note(client, org_identities
         rows = (
             (
                 await session.execute(
-                    select(AuditLog).where(AuditLog.action == "REVIEW_ALERT").order_by(AuditLog.id)
+                    select(AuditLog)
+                    .where(AuditLog.action_done == "REVIEW_ALERT")
+                    .order_by(AuditLog.id)
                 )
             )
             .scalars()
             .all()
         )
     assert len(rows) == 2
-    assert rows[1].metadata_json["new_outcome"] == "joking_banter"
-    assert rows[1].metadata_json["has_note"] is True
-    assert "secret" not in str(rows[1].metadata_json)
+    assert rows[1].extra_details["new_outcome"] == "joking_banter"
+    assert rows[1].extra_details["has_note"] is True
+    assert "secret" not in str(rows[1].extra_details)
     assert rows[1].school_id == org_identities["school_a_id"]
 
 

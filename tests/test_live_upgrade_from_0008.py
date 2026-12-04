@@ -159,7 +159,8 @@ def test_live_upgrade_maps_every_user(
     assert (
         _scalar(
             disposable_database,
-            "SELECT count(*) FROM audit_logs WHERE action = 'MIGRATION_ASSIGN_DEFAULT_SCHOOL'",
+            "SELECT count(*) FROM activity_log "
+            "WHERE action_done = 'MIGRATION_ASSIGN_DEFAULT_SCHOOL'",
         )
         == 1
     )
@@ -204,7 +205,8 @@ def test_live_upgrade_is_idempotent_and_keeps_admin_edits(disposable_database, m
     assert (
         _scalar(
             disposable_database,
-            "SELECT count(*) FROM audit_logs WHERE action = 'MIGRATION_ASSIGN_DEFAULT_SCHOOL'",
+            "SELECT count(*) FROM activity_log "
+            "WHERE action_done = 'MIGRATION_ASSIGN_DEFAULT_SCHOOL'",
         )
         == 1
     )

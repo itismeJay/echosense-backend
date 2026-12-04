@@ -2,7 +2,6 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from pydantic import (
-    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -15,38 +14,35 @@ from app.services.audit import sanitise_metadata
 
 class AuditLogOut(BaseModel):
     id: str
-    occurred_at: Optional[datetime] = None
-    actor_user_id: Optional[str] = None
-    actor_email: Optional[str] = None
-    actor_role: Optional[str] = None
-    action: str
-    resource: str
-    resource_id: Optional[str] = None
-    target: Optional[str] = None
-    status: Optional[str] = None
-    description: Optional[str] = None
+    done_at: Optional[datetime] = None
+    done_by_user_id: Optional[str] = None
+    done_by_email: Optional[str] = None
+    done_by_role: Optional[str] = None
+    action_done: str
+    affected_item_type: str
+    affected_item_id: Optional[str] = None
+    affected_item_name: Optional[str] = None
+    result: Optional[str] = None
+    details: Optional[str] = None
     ip_address: Optional[str] = None
-    user_agent: Optional[str] = None
+    browser_or_app: Optional[str] = None
     request_id: Optional[str] = None
-    metadata: Dict[str, Any] = Field(
-        default_factory=dict,
-        validation_alias=AliasChoices("metadata_json", "metadata"),
-    )
-    created_at: Optional[datetime] = None
+    extra_details: Dict[str, Any] = Field(default_factory=dict)
+    saved_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 
-    @field_validator("id", "actor_user_id", mode="before")
+    @field_validator("id", "done_by_user_id", mode="before")
     @classmethod
     def stringify_identifiers(cls, value):
         return None if value is None else str(value)
 
-    @field_validator("metadata", mode="before")
+    @field_validator("extra_details", mode="before")
     @classmethod
     def protect_metadata(cls, value):
         return sanitise_metadata(value if isinstance(value, dict) else {})
 
-    @field_serializer("occurred_at", "created_at")
+    @field_serializer("done_at", "saved_at")
     def serialise_utc_datetime(self, value: Optional[datetime]):
         if value is None:
             return None

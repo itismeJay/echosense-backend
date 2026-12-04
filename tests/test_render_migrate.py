@@ -150,9 +150,9 @@ def _legacy_audit_count(database_url: str) -> int:
             sa.text(
                 """
                 SELECT count(*)
-                FROM audit_logs
-                WHERE action = 'Legacy Action'
-                  AND target = 'Legacy Target'
+                FROM activity_log
+                WHERE action_done = 'Legacy Action'
+                  AND affected_item_name = 'Legacy Target'
                 """
             )
         ).scalar_one()

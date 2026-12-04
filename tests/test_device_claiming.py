@@ -48,10 +48,12 @@ async def _audit_actions(device_code: str) -> list[tuple[str, str, object]]:
     async with AsyncSessionLocal() as session:
         rows = (
             await session.execute(
-                select(AuditLog).where(AuditLog.target == device_code).order_by(AuditLog.id)
+                select(AuditLog)
+                .where(AuditLog.affected_item_name == device_code)
+                .order_by(AuditLog.id)
             )
         ).scalars()
-        return [(row.action, row.status, row.school_id) for row in rows]
+        return [(row.action_done, row.result, row.school_id) for row in rows]
 
 
 async def _stored(device_code: str) -> EdgeDevice:

@@ -311,16 +311,18 @@ async def test_password_never_returned_logged_or_audited(
     async with AsyncSessionLocal() as session:
         events = (
             await session.scalars(
-                select(AuditLog).where(AuditLog.action.like("%WIFI%")).order_by(AuditLog.id)
+                select(AuditLog).where(AuditLog.action_done.like("%WIFI%")).order_by(AuditLog.id)
             )
         ).all()
-    assert [e.action for e in events] == ["ADD_WIFI_NETWORK", "UPDATE_WIFI_NETWORK"]
-    assert events[0].metadata_json["ssid"] == "School Staff"
-    assert events[1].metadata_json["passphrase_changed"] is True
-    assert events[0].actor_email == admin["email"]
+    assert [e.action_done for e in events] == ["ADD_WIFI_NETWORK", "UPDATE_WIFI_NETWORK"]
+    assert events[0].extra_details["ssid"] == "School Staff"
+    assert events[1].extra_details["passphrase_changed"] is True
+    assert events[0].done_by_email == admin["email"]
     assert events[0].school_id == org_identities["school_a_id"]
     for event in events:
-        dumped = repr(event.metadata_json) + (event.description or "") + (event.target or "")
+        dumped = (
+            repr(event.extra_details) + (event.details or "") + (event.affected_item_name or "")
+        )
         assert SECRET not in dumped and SECOND_SECRET not in dumped
 
 

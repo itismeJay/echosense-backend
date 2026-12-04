@@ -47,7 +47,11 @@ async def test_super_admin_creates_lists_reads_and_updates_schools(client, org_i
 
     async with AsyncSessionLocal() as session:
         actions = (
-            (await session.execute(select(AuditLog.action).where(AuditLog.resource == "School")))
+            (
+                await session.execute(
+                    select(AuditLog.action_done).where(AuditLog.affected_item_type == "School")
+                )
+            )
             .scalars()
             .all()
         )
