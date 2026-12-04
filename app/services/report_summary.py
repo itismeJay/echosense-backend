@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.alert import Alert
 from app.models.school import School
 from app.models.user import User
-from app.schemas.report import ReportSummary, ReportTotals, TrendBucket
+from app.schemas.report import ReportSummary, ReportTotals, ReviewResults, TrendBucket
 from app.services.query_filters import parse_date_bound
 from app.services.room_risk import (
     LEVEL_LABELS,
@@ -139,6 +139,30 @@ def trend_rows(alerts, period: Period, granularity: str) -> list[TrendBucket]:
     return rows
 
 
+OUTCOME_FIELDS = {
+    "confirmed_bullying": "confirmed",
+    "false_alert": "false_alert",
+    "joking_banter": "joking",
+    "misheard": "misheard",
+}
+
+
+def review_results(alerts) -> ReviewResults:
+    counts = dict.fromkeys(OUTCOME_FIELDS.values(), 0)
+    not_reviewed = 0
+    for alert in alerts:
+        field = OUTCOME_FIELDS.get(alert.review_outcome or "")
+        if field is None:
+            not_reviewed += 1
+        else:
+            counts[field] += 1
+    reviewed = sum(counts.values())
+    rate = round((counts["false_alert"] + counts["misheard"]) / reviewed, 4) if reviewed else None
+    return ReviewResults(
+        **counts, not_reviewed=not_reviewed, reviewed=reviewed, false_alert_rate=rate
+    )
+
+
 async def build_summary(
     db: AsyncSession,
     user: User,
@@ -225,6 +249,7 @@ async def build_summary(
             risk_level_label=LEVEL_LABELS[level],
             trend=trend(totals.score, previous.score),
         ),
+        review_results=review_results(alerts),
         rooms_by_level=rooms_by_level,
         top_words=count_words(alerts)[:TOP_WORDS],
         categories=count_categories(alerts),

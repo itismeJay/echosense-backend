@@ -11,7 +11,7 @@ CORS_ALLOWED_HEADERS = (
     "Idempotency-Key",
 )
 # Readable by browser clients; X-Total-Count carries totals for paginated lists.
-CORS_EXPOSED_HEADERS = ("X-Request-ID", "X-Total-Count")
+CORS_EXPOSED_HEADERS = ("X-Request-ID", "X-Total-Count", "Content-Disposition")
 
 
 class Settings(BaseSettings):

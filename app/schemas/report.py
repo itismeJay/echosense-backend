@@ -52,6 +52,19 @@ class ReportTotals(BaseModel):
     trend: RiskTrend
 
 
+class ReviewResults(BaseModel):
+    """Teacher review outcomes of the period's alerts. false_alert_rate =
+    (false_alert + misheard) / reviewed, a 0-1 fraction; null when nothing was reviewed."""
+
+    confirmed: int
+    false_alert: int
+    joking: int
+    misheard: int
+    not_reviewed: int
+    reviewed: int
+    false_alert_rate: Optional[float] = None
+
+
 class ReportSummary(BaseModel):
     """A report's content. Counts and detected words only: no names, no transcripts."""
 
@@ -69,6 +82,7 @@ class ReportSummary(BaseModel):
     date_range_label: str
     timezone: str
     totals: ReportTotals
+    review_results: ReviewResults
     rooms_by_level: Dict[str, int]
     top_words: List[WordCount]
     categories: Dict[str, int]
