@@ -51,11 +51,11 @@ receipts or prove phone delivery.
 
 **Per-room alerts** (`classroom_teachers`, migration 0017): a teacher (`role=staff`) sees only alerts
 of their assigned classrooms (`scope_alert_query`, also for `/alerts/analytics/*`); admins and
-counselors see the whole school. Push (migration 0025, `docs/alert_contract.md`): HIGH or
-`action_needed` → the room's teachers + the school's counselors; MEDIUM and LOW → the room's teachers
-only; `needs_review` never; admins are not pushed. Then each recipient's own `notify_high` /
-`notify_medium` / `notify_low` (migration 0028, `GET/PATCH /me/notification-settings`) must be on;
-the school's `push_levels` is ignored. `acknowledged_by`/`acknowledged_at` are set on the
+counselors see the whole school. Push: candidates are the room's teachers plus the school's counselors
+and admins at every level; each one's own `notify_high` (HIGH/`action_needed`) / `notify_medium` /
+`notify_low` decides (migration 0028, `GET/PATCH /me/notification-settings`; role defaults teacher
+off/on/on, counselor off/off/on, admin off/off/off); `needs_review` never; school `push_levels` is
+ignored. `acknowledged_by`/`acknowledged_at` are set on the
 first review out of `active`. `PUT /users/{id}/classrooms` replaces a teacher's rooms (audited
 `ASSIGN_TEACHER_CLASSROOMS`); classroom responses list `teachers`.
 

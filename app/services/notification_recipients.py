@@ -19,6 +19,7 @@ from app.notifications.tokens import (
 logger = logging.getLogger(__name__)
 
 COUNSELOR_ROLE = "counselor"
+ADMIN_ROLE = "admin"
 
 
 @dataclass(frozen=True)
@@ -201,11 +202,16 @@ NOTIFY_COLUMNS = {"LOW": User.notify_low, "MEDIUM": User.notify_medium, "HIGH": 
 
 
 def _alert_recipients(
-    query, classroom_id: UUID | None, *, include_counselors: bool, level: str | None = None
+    query,
+    classroom_id: UUID | None,
+    *,
+    include_counselors: bool,
+    include_admins: bool = False,
+    level: str | None = None,
 ):
     """The classroom's adviser(s) (its assigned teachers), plus the school's counselors
-    when ``include_counselors``, keeping only those whose own setting for ``level``
-    (LOW/MEDIUM/HIGH) is on. Admins are not pushed alerts."""
+    when ``include_counselors`` and admins when ``include_admins``, keeping only those
+    whose own setting for ``level`` (LOW/MEDIUM/HIGH) is on."""
 
     if level is not None:
         query = query.where(NOTIFY_COLUMNS[level].is_(True))
@@ -217,6 +223,8 @@ def _alert_recipients(
         who.append(and_(User.role.in_(ROOM_SCOPED_ROLES), User.id.in_(advisers)))
     if include_counselors:
         who.append(User.role == COUNSELOR_ROLE)
+    if include_admins:
+        who.append(and_(User.role == ADMIN_ROLE, User.is_super_admin.is_(False)))
     if not who:
         return query.where(false())
     return query.where(or_(*who))
@@ -229,6 +237,7 @@ async def resolve_notification_recipients(
     for_alert: bool = False,
     classroom_id: UUID | None = None,
     include_counselors: bool = True,
+    include_admins: bool = False,
     level: str | None = None,
     emit_log: bool = True,
 ) -> RecipientSelection:
@@ -247,7 +256,11 @@ async def resolve_notification_recipients(
             query = query.where(User.school_id == school_id)
         if for_alert:
             query = _alert_recipients(
-                query, classroom_id, include_counselors=include_counselors, level=level
+                query,
+                classroom_id,
+                include_counselors=include_counselors,
+                include_admins=include_admins,
+                level=level,
             )
         result = await db.execute(query)
         users = list(result.scalars().all())

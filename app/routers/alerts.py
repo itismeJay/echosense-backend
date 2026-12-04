@@ -442,8 +442,8 @@ async def create_alert(
         await db.commit()
         return hydrate_alert(new_alert)
 
-    # Who (B1): HIGH or action_needed -> adviser(s) and counselors; MEDIUM and LOW ->
-    # adviser(s) only. Then each recipient's own notify_high/medium/low decides.
+    # Who: the room's adviser(s) (B1) plus the school's counselors and admins, at every
+    # level; each one's own notify_high (HIGH/action_needed) / medium / low decides.
     escalate = new_alert.action_needed or new_alert.severity.upper() == "HIGH"
     level = "HIGH" if escalate else new_alert.severity.upper()
     if level not in ("HIGH", "MEDIUM", "LOW"):
@@ -474,7 +474,9 @@ async def create_alert(
         school_id=new_alert.school_id,
         for_alert=True,
         classroom_id=new_alert.classroom_id,
-        include_counselors=escalate,
+        # School-wide roles only when the alert belongs to a school.
+        include_counselors=new_alert.school_id is not None,
+        include_admins=new_alert.school_id is not None,
         level=level,
     )
     if not recipients.controlled_test_mode and not recipients.tokens:
