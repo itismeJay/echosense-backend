@@ -2,7 +2,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
@@ -30,12 +29,12 @@ from app.schemas.alert import (
     RoomRiskResponse,
     TopWord,
     TopWordsResponse,
-    WordCount,
     normalize_term,
 )
 from app.notifications.push import send_expo_pushes
 from app.routers.auth import require_alert_reviewer
 from app.services.query_filters import parse_date_bound
+from app.services.word_counts import count_words, word_group_key  # noqa: F401
 from app.services.room_risk import (
     SEVERITY_WEIGHTS,
     compute_room_risk,
@@ -602,42 +601,10 @@ def _period_stats(alerts: list) -> PeriodStats:
     )
 
 
-_REPEATED_LETTERS = re.compile(r"(\w)\1+")
-_NOT_WORD = re.compile(r"[^\w\s]")
-_SEVERITY_COLUMNS = {"LOW": "low", "MEDIUM": "medium", "HIGH": "high"}
-
-
 class SeverityFilter(str, Enum):
     LOW = "LOW"
     MEDIUM = "MEDIUM"
     HIGH = "HIGH"
-
-
-def word_group_key(text: str) -> str:
-    """Group spelling variants of one word: case, punctuation and stretched letters
-    ("yawaa", "YAWA!", "yawwa") all map to "yawa"."""
-    return _REPEATED_LETTERS.sub(r"\1", _NOT_WORD.sub("", normalize_term(text))).strip()
-
-
-def _alert_words(alert: Alert) -> list[tuple[str, str | None]]:
-    """(spelling heard, dictionary form or None) for each word in an alert."""
-    if alert.matched_terms:
-        return [
-            (
-                term.matched_text,
-                term.dictionary_term.slur_text
-                if term.dictionary_term is not None
-                else term.school_term.term_text
-                if term.school_term is not None
-                else None,
-            )
-            for term in alert.matched_terms
-        ]
-    try:
-        words = json.loads(alert.detected_words or "[]")
-    except (json.JSONDecodeError, TypeError):
-        words = []
-    return [(word, None) for word in words if isinstance(word, str)]
 
 
 @router.get("/analytics/top-words", response_model=TopWordsResponse)
@@ -671,46 +638,7 @@ async def get_top_words(
     if date_to is not None:
         query = query.where(Alert.created_at <= date_to)
     alerts = (await db.execute(query)).scalars().unique().all()
-
-    groups: dict[str, dict] = {}
-    for alert in alerts:
-        level = _SEVERITY_COLUMNS.get((alert.severity or "").upper())
-        seen: set[str] = set()
-        for heard, dictionary_form in _alert_words(alert):
-            key = word_group_key(dictionary_form or heard)
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            group = groups.setdefault(
-                key,
-                {
-                    "count": 0,
-                    "low": 0,
-                    "medium": 0,
-                    "high": 0,
-                    "spellings": Counter(),
-                    "names": Counter(),
-                },
-            )
-            group["count"] += 1
-            if level:
-                group[level] += 1
-            group["spellings"][_NOT_WORD.sub("", normalize_term(heard)).strip()] += 1
-            if dictionary_form:
-                group["names"][normalize_term(dictionary_form)] += 1
-
-    words = [
-        WordCount(
-            word=(group["names"] or group["spellings"]).most_common(1)[0][0],
-            count=group["count"],
-            low=group["low"],
-            medium=group["medium"],
-            high=group["high"],
-            variants=sorted(group["spellings"]),
-        )
-        for group in groups.values()
-    ]
-    words.sort(key=lambda item: (-item.count, item.word))
+    words = count_words(alerts)
     return TopWordsResponse(
         total_alerts=len(alerts),
         total_detections=sum(item.count for item in words),

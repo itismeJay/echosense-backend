@@ -1,6 +1,9 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import Date, cast, false, func, select
 from typing import List
@@ -9,8 +12,10 @@ from app.models.report import Report
 from app.models.alert import Alert
 from app.models.user import User
 from app.schemas.alert import ALERT_REVIEW_OUTCOMES
-from app.schemas.report import ReportCreate, ReportOut
-from app.routers.auth import require_admin_or_counselor
+from app.schemas.report import ReportCreate, ReportOut, ReportSummary
+from app.routers.auth import require_admin_or_counselor, require_alert_reviewer
+from app.services.report_export import report_filename, to_pdf, to_xlsx
+from app.services.report_summary import ReportPeriod, build_summary
 from app.services.audit import (
     AuditAction,
     AuditResource,
@@ -108,3 +113,83 @@ async def generate_report(
     await db.commit()
     await db.refresh(report)
     return report
+
+
+@router.get("/summary", response_model=ReportSummary)
+async def get_report_summary(
+    school_id: UUID | None = None,
+    classroom_id: UUID | None = None,
+    period: ReportPeriod = "weekly",
+    from_: str | None = Query(None, alias="from"),
+    to: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_alert_reviewer),
+):
+    """A report's content. Teachers: their own room(s). Admins/counselors: the whole
+    school plus one row per room, riskiest first. Counts and detected words only."""
+    return await build_summary(
+        db,
+        current_user,
+        school_id=school_id,
+        classroom_id=classroom_id,
+        period_kind=period,
+        from_=from_,
+        to=to,
+    )
+
+
+EXPORT_TYPES = {
+    "pdf": "application/pdf",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+
+@router.get("/export")
+async def export_report(
+    request: Request,
+    school_id: UUID | None = None,
+    classroom_id: UUID | None = None,
+    period: ReportPeriod = "weekly",
+    from_: str | None = Query(None, alias="from"),
+    to: str | None = None,
+    format: Literal["pdf", "xlsx"] = "pdf",
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_alert_reviewer),
+):
+    """The same report as a file: print-friendly A4 PDF or an Excel workbook."""
+    summary = await build_summary(
+        db,
+        current_user,
+        school_id=school_id,
+        classroom_id=classroom_id,
+        period_kind=period,
+        from_=from_,
+        to=to,
+    )
+    content = to_pdf(summary) if format == "pdf" else to_xlsx(summary)
+    filename = report_filename(summary, format)
+    await record_audit_event(
+        db,
+        request,
+        AuditAction.GENERATE_REPORT,
+        AuditResource.REPORT,
+        AuditStatus.SUCCESS,
+        actor=current_user,
+        target=summary.title,
+        description=f"User exported a {format.upper()} report.",
+        metadata={
+            "format": format,
+            "period": period,
+            "from": summary.from_.isoformat(),
+            "to": summary.to.isoformat(),
+            "classroom_ids": [str(room) for room in summary.classroom_ids],
+            "total": summary.totals.total,
+        },
+        school_id=summary.school_id,
+    )
+    await db.commit()
+    return Response(
+        content=content,
+        media_type=EXPORT_TYPES[format],
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
