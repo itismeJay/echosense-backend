@@ -344,7 +344,8 @@ def test_overnight_hours_belong_to_the_day_they_start():
     [
         ("HIGH", TUESDAY_0800_MANILA, True, False, None),
         ("medium", TUESDAY_0800_MANILA, True, False, None),
-        ("LOW", TUESDAY_0800_MANILA, False, False, "severity_push_disabled"),
+        # Levels are per user now (notify_*); the school only gates school hours.
+        ("LOW", TUESDAY_0800_MANILA, True, False, None),
         ("HIGH", SATURDAY_1000_MANILA, False, True, "outside_school_hours"),
     ],
 )
@@ -392,51 +393,23 @@ async def _set_school_settings(**values) -> None:
         await session.commit()
 
 
+@pytest.mark.parametrize("push_levels", [["HIGH", "MEDIUM"], ["HIGH", "MEDIUM", "LOW"], ["LOW"]])
 @pytest.mark.asyncio
-async def test_push_levels_without_low_skip_low_but_store_it(
-    client, prevent_external_notifications
+async def test_school_push_levels_no_longer_decide_push(
+    client, prevent_external_notifications, push_levels
 ):
-    await _set_school_settings(push_levels=["HIGH", "MEDIUM"])
+    """Replaced by each user's notify_* settings: the school value is ignored."""
+
+    await _set_school_settings(push_levels=push_levels)
 
     low = await client.post("/alerts/", json=_alert("low"))
     high = await client.post("/alerts/", json=_alert("high"))
 
     assert low.status_code == 200 and high.status_code == 200
-    assert low.json()["push_status"] == "skipped"
-    assert low.json()["outside_school_hours"] is False
     stored_low = await _stored_alert(low.json()["id"])
-    assert stored_low.push_last_error == "severity_push_disabled"
+    assert stored_low.push_last_error != "severity_push_disabled"
     pushed_severities = [call.args[2] for call in prevent_external_notifications.await_args_list]
-    assert pushed_severities == ["HIGH"]
-
-
-@pytest.mark.asyncio
-async def test_low_is_never_pushed_even_with_low_in_push_levels(
-    client, prevent_external_notifications
-):
-    await _set_school_settings(push_levels=["HIGH", "MEDIUM", "LOW"])
-
-    low = await client.post("/alerts/", json=_alert("low"))
-    high = await client.post("/alerts/", json=_alert("high"))
-
-    assert low.status_code == 200 and high.status_code == 200
-    assert low.json()["push_status"] == "skipped"
-    stored_low = await _stored_alert(low.json()["id"])
-    assert stored_low.push_last_error == "severity_push_disabled"
-    pushed_severities = [call.args[2] for call in prevent_external_notifications.await_args_list]
-    assert pushed_severities == ["HIGH"]
-
-
-@pytest.mark.asyncio
-async def test_low_only_push_levels_push_nothing(client, prevent_external_notifications):
-    await _set_school_settings(push_levels=["LOW"])
-
-    low = await client.post("/alerts/", json=_alert("low"))
-    high = await client.post("/alerts/", json=_alert("high"))
-
-    assert prevent_external_notifications.await_count == 0
-    assert high.json()["push_status"] == "skipped"
-    assert low.json()["push_status"] == "skipped"
+    assert "HIGH" in pushed_severities
 
 
 @pytest.mark.asyncio
@@ -586,12 +559,13 @@ async def test_unassigned_device_gets_409(client):
 
 
 @pytest.mark.asyncio
-async def test_default_settings_do_not_push_low(client, prevent_external_notifications):
+async def test_default_user_settings_do_not_push_low(client, prevent_external_notifications):
+    """notify_low defaults off: LOW reaches the sender with no tokens (recorded skipped)."""
+
     await _set_school_settings()
 
-    low = await client.post("/alerts/", json=_alert("low"))
+    await client.post("/alerts/", json=_alert("low"))
     await client.post("/alerts/", json=_alert("high"))
 
-    assert low.json()["push_status"] == "skipped"
-    assert (await _stored_alert(low.json()["id"])).push_last_error == "severity_push_disabled"
-    assert [call.args[2] for call in prevent_external_notifications.await_args_list] == ["HIGH"]
+    calls = {call.args[2]: call.args[0] for call in prevent_external_notifications.await_args_list}
+    assert calls["LOW"] == []

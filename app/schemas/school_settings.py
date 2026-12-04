@@ -60,6 +60,8 @@ class RiskThresholds(BaseModel):
 
 class SchoolSettingsOut(BaseModel):
     school_id: UUID
+    # Deprecated: no longer used for push. Each user's notify_* settings decide
+    # (GET/PATCH /me/notification-settings). Kept so older clients still parse.
     push_levels: list[PushLevel]
     school_hours: SchoolHours
     sensitivity: Sensitivity

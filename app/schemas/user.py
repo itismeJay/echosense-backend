@@ -55,6 +55,24 @@ class UserOut(BaseModel):
         return str(value)
 
 
+class NotificationSettings(BaseModel):
+    """The signed-in user's own push settings. notify_high covers HIGH and action_needed."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    notify_low: bool
+    notify_medium: bool
+    notify_high: bool
+
+
+class NotificationSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    notify_low: bool | None = None
+    notify_medium: bool | None = None
+    notify_high: bool | None = None
+
+
 class TeacherClassroomsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

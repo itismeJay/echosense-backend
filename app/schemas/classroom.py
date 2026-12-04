@@ -73,7 +73,11 @@ class ClassroomResponse(BaseModel):
 class NotificationWarning(BaseModel):
     """A gap that stops alerts from notifying someone."""
 
-    type: Literal["classroom_without_adviser", "school_without_counselor"]
+    type: Literal[
+        "classroom_without_adviser",
+        "classroom_without_high_notifications",
+        "school_without_counselor",
+    ]
     school_id: UUID
     school_name: str
     classroom_id: UUID | None = None

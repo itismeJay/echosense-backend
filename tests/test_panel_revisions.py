@@ -225,7 +225,8 @@ async def test_push_routing_by_level(
     assert high == adviser_and_counselor
     assert medium == adviser
     assert action == adviser_and_counselor
-    assert low_push is None and low["push_status"] == "skipped"
+    # LOW goes to the adviser only, and only when they turned notify_low on (default off).
+    assert not low_push
     assert review_push is None and review["push_status"] == "skipped"
     # Never the admin, another room's teacher, or another school.
     for pushed in (high, medium, action):
@@ -238,16 +239,18 @@ async def test_push_routing_by_level(
         }
 
 
-async def test_low_is_never_pushed_even_if_the_school_enables_it(
+async def test_school_push_levels_do_not_push_low_to_anyone(
     client, unauthenticated_edge_client, school, prevent_external_notifications
 ):
+    """The old school-wide LOW switch is ignored; per-user notify_low decides."""
+
     enabled = await client.patch(
         "/school-settings",
         json={"push_levels": ["HIGH", "MEDIUM", "LOW"]},
         headers=auth_headers(school["alpha_admin"]),
     )
     device = await _device(client, school["alpha_admin"], "pi-low", school["a101"])
-    low, pushed = await _pushed(
+    _, pushed = await _pushed(
         unauthenticated_edge_client,
         device,
         _payload("pi-low", "LOW"),
@@ -255,7 +258,7 @@ async def test_low_is_never_pushed_even_if_the_school_enables_it(
     )
 
     assert enabled.status_code == 200, enabled.text
-    assert pushed is None and low["push_status"] == "skipped"
+    assert not pushed
 
 
 # --- 4. acknowledged by ---------------------------------------------------------------

@@ -4,7 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from sqlalchemy import text
-from app.routers import alerts, logs, auth, users
+from app.routers import alerts, logs, auth, me, users
 from app.routers import classrooms, device_claims, devices, schools
 from app.routers import dictionary, system_settings, audit_logs, reports
 from app.routers import school_settings, system_logs, device_wifi
@@ -129,6 +129,7 @@ async def add_request_id(request: Request, call_next):
 
 app.include_router(auth.router)
 app.include_router(users.router)
+app.include_router(me.router)
 app.include_router(alerts.router)
 app.include_router(logs.router)
 app.include_router(dictionary.router)

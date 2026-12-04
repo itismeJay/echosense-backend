@@ -184,7 +184,8 @@ async def require_advisers_remain(
 
 
 async def notification_warnings(db: AsyncSession, school_id: UUID | None) -> list[dict]:
-    """Rooms with a device but no adviser, and schools with no counselor."""
+    """Rooms with a device but no adviser, rooms with a device where no adviser or
+    counselor has HIGH notifications on, and schools with no counselor."""
 
     advised = (
         select(ClassroomTeacher.classroom_id)
@@ -194,12 +195,22 @@ async def notification_warnings(db: AsyncSession, school_id: UUID | None) -> lis
     rooms = select(Classroom).where(
         Classroom.id.in_(select(EdgeDevice.classroom_id)), Classroom.id.notin_(advised)
     )
+    high_advised = advised.where(User.notify_high.is_(True))
+    high_counselor_schools = select(User.school_id).where(
+        User.role == "counselor", User.notify_high.is_(True), User.school_id.isnot(None)
+    )
+    silent_rooms = select(Classroom).where(
+        Classroom.id.in_(select(EdgeDevice.classroom_id)),
+        Classroom.id.notin_(high_advised),
+        Classroom.school_id.notin_(high_counselor_schools),
+    )
     counselors = select(User.school_id).where(User.role == "counselor")
     schools = select(School).where(
         School.is_active.is_(True), School.id.notin_(counselors.where(User.school_id.isnot(None)))
     )
     if school_id is not None:
         rooms = rooms.where(Classroom.school_id == school_id)
+        silent_rooms = silent_rooms.where(Classroom.school_id == school_id)
         schools = schools.where(School.id == school_id)
     warnings = [
         {
@@ -211,6 +222,17 @@ async def notification_warnings(db: AsyncSession, school_id: UUID | None) -> lis
             "message": no_adviser_message(room.name),
         }
         for room in (await db.execute(rooms.order_by(Classroom.name))).scalars().all()
+    ]
+    warnings += [
+        {
+            "type": "classroom_without_high_notifications",
+            "school_id": room.school_id,
+            "school_name": room.school.name,
+            "classroom_id": room.id,
+            "classroom_name": room.name,
+            "message": f"{room.name}: nobody will be notified of threats",
+        }
+        for room in (await db.execute(silent_rooms.order_by(Classroom.name))).scalars().all()
     ]
     warnings += [
         {

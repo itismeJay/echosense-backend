@@ -197,10 +197,18 @@ def _log_selection(selection: RecipientSelection) -> None:
     )
 
 
-def _alert_recipients(query, classroom_id: UUID | None, *, include_counselors: bool):
-    """The classroom's adviser(s) (its assigned teachers), plus the school's counselors
-    when ``include_counselors``. Admins are not pushed alerts."""
+NOTIFY_COLUMNS = {"LOW": User.notify_low, "MEDIUM": User.notify_medium, "HIGH": User.notify_high}
 
+
+def _alert_recipients(
+    query, classroom_id: UUID | None, *, include_counselors: bool, level: str | None = None
+):
+    """The classroom's adviser(s) (its assigned teachers), plus the school's counselors
+    when ``include_counselors``, keeping only those whose own setting for ``level``
+    (LOW/MEDIUM/HIGH) is on. Admins are not pushed alerts."""
+
+    if level is not None:
+        query = query.where(NOTIFY_COLUMNS[level].is_(True))
     who = []
     if classroom_id is not None:
         advisers = select(ClassroomTeacher.user_id).where(
@@ -221,6 +229,7 @@ async def resolve_notification_recipients(
     for_alert: bool = False,
     classroom_id: UUID | None = None,
     include_counselors: bool = True,
+    level: str | None = None,
     emit_log: bool = True,
 ) -> RecipientSelection:
     """Who receives a push.
@@ -237,7 +246,9 @@ async def resolve_notification_recipients(
         if school_id is not None:
             query = query.where(User.school_id == school_id)
         if for_alert:
-            query = _alert_recipients(query, classroom_id, include_counselors=include_counselors)
+            query = _alert_recipients(
+                query, classroom_id, include_counselors=include_counselors, level=level
+            )
         result = await db.execute(query)
         users = list(result.scalars().all())
         tokens: list[str] = []

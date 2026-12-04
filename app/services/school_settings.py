@@ -98,13 +98,15 @@ class PushDecision:
 
 
 def decide_push(settings: SchoolSettings, severity: str, occurred_at: datetime) -> PushDecision:
-    """Whether a new alert is pushed. The alert is stored either way."""
+    """Whether a new alert may be pushed at all (school hours). The alert is stored either way.
 
-    outside = not is_within_school_hours(settings, occurred_at)
-    if outside:
+    Which levels reach whom is each recipient's own notify_* setting; the school's old
+    push_levels is no longer consulted. ``severity`` is kept for callers.
+    """
+
+    del severity
+    if not is_within_school_hours(settings, occurred_at):
         return PushDecision(False, True, OUTSIDE_SCHOOL_HOURS)
-    if severity.strip().upper() not in set(settings.push_levels or []):
-        return PushDecision(False, False, SEVERITY_PUSH_DISABLED)
     return PushDecision(True, False, None)
 
 

@@ -54,7 +54,6 @@ from app.services.audit import (
 from app.services.school_access import resolve_school_scope, scope_alert_query
 from app.services.school_settings import (
     NEEDS_REVIEW,
-    SEVERITY_PUSH_DISABLED,
     decide_push,
     get_school_settings,
 )
@@ -443,13 +442,12 @@ async def create_alert(
         await db.commit()
         return hydrate_alert(new_alert)
 
-    # HIGH or action_needed: adviser and counselors. MEDIUM: adviser only. LOW: never.
+    # Who (B1): HIGH or action_needed -> adviser(s) and counselors; MEDIUM and LOW ->
+    # adviser(s) only. Then each recipient's own notify_high/medium/low decides.
     escalate = new_alert.action_needed or new_alert.severity.upper() == "HIGH"
-    if not escalate and new_alert.severity.upper() == "LOW":
-        new_alert.push_status = "skipped"
-        new_alert.push_last_error = SEVERITY_PUSH_DISABLED
-        await db.commit()
-        return hydrate_alert(new_alert)
+    level = "HIGH" if escalate else new_alert.severity.upper()
+    if level not in ("HIGH", "MEDIUM", "LOW"):
+        level = "HIGH"
 
     if new_alert.school_id is not None:
         school_settings = await get_school_settings(db, new_alert.school_id)
@@ -477,6 +475,7 @@ async def create_alert(
         for_alert=True,
         classroom_id=new_alert.classroom_id,
         include_counselors=escalate,
+        level=level,
     )
     if not recipients.controlled_test_mode and not recipients.tokens:
         # Old data (a room with a device but no adviser, no counselor, no phone tokens):

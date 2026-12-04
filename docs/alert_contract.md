@@ -195,12 +195,19 @@ There are no WebSockets or server-sent events; clients poll.
 
 ### Push routing
 
-| Alert | Pushed to |
-| --- | --- |
-| HIGH, or `action_needed: true` (any level) | the room's advisers and the school's counselors |
-| MEDIUM | the room's advisers only |
-| LOW | nobody (even if the school's push levels include LOW) |
-| `needs_review: true` | nobody (wins over `action_needed`) |
+| Alert | Candidate recipients | Each one's own setting that must be on |
+| --- | --- | --- |
+| HIGH, or `action_needed: true` (any level) | the room's advisers and the school's counselors | `notify_high` (default on) |
+| MEDIUM | the room's advisers only | `notify_medium` (default on) |
+| LOW | the room's advisers only | `notify_low` (default off) |
+| `needs_review: true` | nobody (wins over `action_needed`) | — |
+
+Each user edits only their own settings with `GET/PATCH /me/notification-settings`
+(migration 0028, audited `UPDATE_SETTINGS` on `User`). School hours still apply. The
+school's old `push_levels` setting is ignored (still returned for older clients).
+`GET /classrooms/notification-warnings` also lists `classroom_without_high_notifications`
+("Classroom X: nobody will be notified of threats") for a room with a device where no
+adviser or counselor has `notify_high` on.
 
 School admins are not pushed alerts. So that a room's alerts always reach someone:
 
