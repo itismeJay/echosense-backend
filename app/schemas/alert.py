@@ -719,6 +719,23 @@ class TopWord(BaseModel):
     count: int
 
 
+class WordCount(BaseModel):
+    """How often one monitored word (spelling variants grouped) was detected."""
+
+    word: str
+    count: int
+    low: int
+    medium: int
+    high: int
+    variants: List[str]
+
+
+class TopWordsResponse(BaseModel):
+    total_alerts: int
+    total_detections: int
+    words: List[WordCount]
+
+
 class AlertAnalyticsResponse(BaseModel):
     total_alerts: int
     by_category: Dict[str, int]

@@ -2,7 +2,7 @@ import csv
 import io
 import math
 from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from datetime import datetime, timezone
 from typing import Annotated, Optional
 from uuid import UUID
 
@@ -22,7 +22,7 @@ from app.services.audit import (
     AuditStatus,
     record_audit_event,
 )
-from app.services.query_filters import escape_like
+from app.services.query_filters import escape_like, parse_date_bound
 from app.services.school_access import is_global_admin, resolve_school_scope
 
 router = APIRouter(prefix="/audit-logs", tags=["Audit Logs"])
@@ -61,42 +61,6 @@ class AuditLogFilters:
     sort_order: str
 
 
-def _parse_date_bound(
-    value: Optional[str],
-    field_name: str,
-    *,
-    end_of_day: bool,
-) -> Optional[datetime]:
-    if value is None:
-        return None
-
-    raw = value.strip()
-    if not raw:
-        raise HTTPException(
-            status_code=422,
-            detail=f"{field_name} must be a valid ISO-8601 date or datetime",
-        )
-
-    try:
-        if "T" not in raw and " " not in raw:
-            parsed_date = date.fromisoformat(raw)
-            return datetime.combine(
-                parsed_date,
-                time.max if end_of_day else time.min,
-                tzinfo=timezone.utc,
-            )
-
-        parsed_datetime = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        if parsed_datetime.tzinfo is None:
-            parsed_datetime = parsed_datetime.replace(tzinfo=timezone.utc)
-        return parsed_datetime.astimezone(timezone.utc)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=f"{field_name} must be a valid ISO-8601 date or datetime",
-        ) from exc
-
-
 async def get_audit_log_filters(
     search: Annotated[Optional[str], Query(max_length=200)] = None,
     done_by_email: Annotated[Optional[str], Query(max_length=320)] = None,
@@ -108,8 +72,8 @@ async def get_audit_log_filters(
     date_to: Annotated[Optional[str], Query()] = None,
     sort_order: Annotated[str, Query(pattern="^(asc|desc)$")] = "desc",
 ) -> AuditLogFilters:
-    parsed_from = _parse_date_bound(date_from, "date_from", end_of_day=False)
-    parsed_to = _parse_date_bound(date_to, "date_to", end_of_day=True)
+    parsed_from = parse_date_bound(date_from, "date_from", end_of_day=False)
+    parsed_to = parse_date_bound(date_to, "date_to", end_of_day=True)
     if parsed_from and parsed_to and parsed_from > parsed_to:
         raise HTTPException(
             status_code=422,
