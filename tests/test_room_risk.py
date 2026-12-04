@@ -2,6 +2,8 @@
 
 from datetime import date, datetime, timedelta, timezone
 
+from zoneinfo import ZoneInfo
+
 import pytest
 
 from app.database import AsyncSessionLocal
@@ -131,7 +133,7 @@ async def test_never_across_schools(client, seeded):
 @pytest.mark.asyncio
 async def test_custom_period_scales_thresholds_and_validates(client, seeded):
     headers = auth_headers(seeded["alpha_admin"])
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(ZoneInfo("Asia/Manila")).date()
     response = await client.get(
         URL,
         params={"from": (today - timedelta(days=13)).isoformat(), "to": today.isoformat()},

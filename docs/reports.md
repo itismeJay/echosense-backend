@@ -1,6 +1,7 @@
 # Report summaries and exports (C5)
 
-Counts and detected words only: no student names, no transcripts. Dates are UTC days.
+Counts and detected words only: no student names, no transcripts. Days, weeks and months
+follow the school's stored time zone (school hours setting), else Asia/Manila; `timezone` is returned.
 needs_review alerts are left out. Risk uses docs/room_risk.md (thresholds scaled to the period).
 
 ## `GET /reports/summary`

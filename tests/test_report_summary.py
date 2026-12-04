@@ -1,8 +1,9 @@
 """GET /reports/summary and /reports/export (C5)."""
 
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
+from zoneinfo import ZoneInfo
 
 import pytest
 from openpyxl import load_workbook
@@ -78,15 +79,19 @@ async def seeded(rooms):  # noqa: F811
     return rooms
 
 
+MANILA = ZoneInfo("Asia/Manila")
+
+
 def test_period_resolution_and_labels():
     today = date(2026, 11, 22)
-    daily = resolve_report_period("daily", None, None, today)
+    daily = resolve_report_period("daily", None, None, MANILA, today)
+    assert daily.start == datetime(2026, 11, 21, 16, tzinfo=timezone.utc)  # Manila midnight
     assert (daily.start.date(), daily.end.date()) == (today, today)
-    weekly = resolve_report_period("weekly", None, None, today)  # Sunday
+    weekly = resolve_report_period("weekly", None, None, MANILA, today)  # Sunday
     assert (weekly.start.date(), weekly.end.date()) == (date(2026, 11, 16), today)
-    monthly = resolve_report_period("monthly", "2026-11-14", None, today)
+    monthly = resolve_report_period("monthly", "2026-11-14", None, MANILA, today)
     assert (monthly.start.date(), monthly.end.date()) == (date(2026, 11, 1), date(2026, 11, 30))
-    feb = resolve_report_period("monthly", None, "2028-02-03", today)
+    feb = resolve_report_period("monthly", None, "2028-02-03", MANILA, today)
     assert feb.end.date() == date(2028, 2, 29)
     assert date_range_label(date(2026, 11, 1), date(2026, 11, 30)) == "Nov 1-30, 2026"
     assert date_range_label(date(2026, 11, 22), date(2026, 11, 22)) == "Nov 22, 2026"
@@ -242,3 +247,87 @@ async def test_xlsx_export_teacher_and_counselor(client, seeded):
 def _pdf_text(content: bytes) -> str:
     reader = PdfReader(BytesIO(content))
     return " ".join(page.extract_text() for page in reader.pages)
+
+
+async def _add(alert):
+    async with AsyncSessionLocal() as session:
+        session.add(alert)
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_days_follow_manila_time(client, rooms):  # noqa: F811
+    # 07:00 Manila on Nov 3 is 23:00 UTC on Nov 2.
+    seven_am = datetime(2026, 11, 3, 7, tzinfo=MANILA)
+    await _add(_alert(rooms["alpha"], rooms["a101"], "HIGH", seven_am, words=["yawa"]))
+    headers = auth_headers(rooms["alpha_counselor"])
+
+    nov3 = await client.get(
+        SUMMARY, params={"period": "daily", "from": "2026-11-03"}, headers=headers
+    )
+    nov2 = await client.get(
+        SUMMARY, params={"period": "daily", "from": "2026-11-02"}, headers=headers
+    )
+    assert nov3.json()["summary_line"] == "1 HIGH, 0 MEDIUM, 0 LOW"
+    assert nov3.json()["timezone"] == "Asia/Manila"
+    assert nov3.json()["from"].startswith("2026-11-03T00:00:00+08:00")
+    assert nov2.json()["summary_line"] == "0 HIGH, 0 MEDIUM, 0 LOW"
+
+    week = await client.get(
+        SUMMARY, params={"period": "weekly", "from": "2026-11-03"}, headers=headers
+    )
+    assert [b["total"] for b in week.json()["trend"]][:3] == [0, 1, 0]  # Mon 2, Tue 3, Wed 4
+    assert week.json()["trend"][1]["label"] == "Nov 3, 2026"
+
+    risk = await client.get(
+        "/alerts/analytics/room-risk",
+        params={"from": "2026-11-03", "to": "2026-11-03"},
+        headers=headers,
+    )
+    assert risk.json()["timezone"] == "Asia/Manila"
+    assert {r["classroom_name"]: r["high"] for r in risk.json()["rooms"]}["Classroom A101"] == 1
+
+    words = await client.get(
+        "/alerts/analytics/top-words",
+        params={"from": "2026-11-03", "to": "2026-11-03"},
+        headers=headers,
+    )
+    assert words.json()["total_alerts"] == 1
+    before = await client.get(
+        "/alerts/analytics/top-words",
+        params={"from": "2026-11-02", "to": "2026-11-02"},
+        headers=headers,
+    )
+    assert before.json()["total_alerts"] == 0
+
+
+@pytest.mark.asyncio
+async def test_stored_school_timezone_wins(client, rooms):  # noqa: F811
+    seven_am = datetime(2026, 11, 3, 7, tzinfo=MANILA)  # Nov 2, 23:00 UTC
+    await _add(_alert(rooms["alpha"], rooms["a101"], "HIGH", seven_am))
+    admin = auth_headers(rooms["alpha_admin"])
+    hours = {"enabled": False, "weekdays": [1], "start": "07:00", "end": "17:00", "timezone": "UTC"}
+    changed = await client.patch("/school-settings", json={"school_hours": hours}, headers=admin)
+    assert changed.status_code == 200
+    nov2 = await client.get(
+        SUMMARY, params={"period": "daily", "from": "2026-11-02"}, headers=admin
+    )
+    assert nov2.json()["timezone"] == "UTC"
+    assert nov2.json()["summary_line"] == "1 HIGH, 0 MEDIUM, 0 LOW"
+
+
+@pytest.mark.asyncio
+async def test_today_summary_uses_manila_day(client, rooms):  # noqa: F811
+    today = datetime.now(MANILA).date()
+    just_after_midnight = datetime.combine(today, datetime.min.time(), tzinfo=MANILA) + timedelta(
+        minutes=30
+    )  # still "yesterday" in UTC
+    await _add(_alert(rooms["alpha"], rooms["a101"], "HIGH", just_after_midnight))
+    await _add(
+        _alert(rooms["alpha"], rooms["a101"], "LOW", just_after_midnight - timedelta(hours=1))
+    )
+    response = await client.get(
+        "/alerts/analytics/summary", headers=auth_headers(rooms["alpha_counselor"])
+    )
+    assert response.json()["today"]["total"] == 1
+    assert response.json()["today"]["high"] == 1

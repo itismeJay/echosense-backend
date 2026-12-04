@@ -5,7 +5,8 @@ super admins add `school_id=`).
 
 ## Formula
 
-- Period: `from`..`to` (ISO date or datetime; a bare `to` date means the end of that day).
+- Period: `from`..`to` (ISO date or datetime in the school's time zone, else Asia/Manila;
+  a bare `to` date means the end of that day). The response includes `timezone`.
   Default: the last 7 days up to now. `from` must be before `to`.
 - Counted: every alert in the period except `needs_review` ones.
 - **Score = HIGH x 3 + MEDIUM x 2 + LOW x 1.**

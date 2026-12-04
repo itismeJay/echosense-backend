@@ -4,7 +4,7 @@ import json
 import logging
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, time, timezone, timedelta
 from enum import Enum
 from uuid import UUID
 
@@ -37,6 +37,7 @@ from app.services.query_filters import parse_date_bound
 from app.services.word_counts import count_words, word_group_key  # noqa: F401
 from app.services.room_risk import (
     SEVERITY_WEIGHTS,
+    analytics_zone,
     compute_room_risk,
     resolve_period,
     resolve_rooms,
@@ -50,7 +51,7 @@ from app.services.audit import (
     AuditStatus,
     record_audit_event,
 )
-from app.services.school_access import scope_alert_query
+from app.services.school_access import resolve_school_scope, scope_alert_query
 from app.services.school_settings import (
     NEEDS_REVIEW,
     SEVERITY_PUSH_DISABLED,
@@ -623,8 +624,9 @@ async def get_top_words(
     A word counts once per alert. Spelling variants are grouped under one word.
     needs_review alerts are left out unless include_review=true.
     """
-    date_from = parse_date_bound(from_, "from", end_of_day=False)
-    date_to = parse_date_bound(to, "to", end_of_day=True)
+    zone = await analytics_zone(db, resolve_school_scope(current_user, school_id))
+    date_from = parse_date_bound(from_, "from", end_of_day=False, tz=zone)
+    date_to = parse_date_bound(to, "to", end_of_day=True, tz=zone)
     if date_from and date_to and date_from > date_to:
         raise HTTPException(status_code=422, detail="from must not be after to")
 
@@ -659,8 +661,11 @@ async def get_room_risk(
     level (normal / watch / action_needed) and trend against the previous period of the
     same length. Default period: the last 7 days. needs_review alerts are left out.
     Riskiest rooms first. See docs/room_risk.md."""
-    period = resolve_period(from_, to)
     scoped_school, rooms = await resolve_rooms(db, current_user, school_id, classroom_id)
+    zone = await analytics_zone(
+        db, scoped_school or (rooms[0].school_id if classroom_id and rooms else None)
+    )
+    period = resolve_period(from_, to, zone)
     items = await compute_room_risk(db, current_user, school_id, rooms, period)
     thresholds = None
     if scoped_school is not None:
@@ -673,6 +678,7 @@ async def get_room_risk(
         previous_from=previous.start,
         previous_to=previous.end,
         period_days=period.days,
+        timezone=zone.key,
         weights=SEVERITY_WEIGHTS,
         thresholds=thresholds,
         rooms=[item.as_dict() for item in items],
@@ -686,23 +692,16 @@ async def get_summary_analytics(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(require_alert_reviewer),
 ):
-    now = datetime.now(timezone.utc)
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    week_start = today_start - timedelta(days=today_start.weekday())
+    zone = await analytics_zone(db, resolve_school_scope(current_user, school_id))
+    today = datetime.now(zone).date()
+    today_start = datetime.combine(today, time.min, tzinfo=zone)
+    week_start = datetime.combine(today - timedelta(days=today.weekday()), time.min, tzinfo=zone)
 
     all_result = await db.execute(_analytics_query(current_user, school_id, classroom_id))
     all_alerts = all_result.scalars().all()
 
-    today_alerts = [
-        a
-        for a in all_alerts
-        if a.created_at and a.created_at.replace(tzinfo=timezone.utc) >= today_start
-    ]
-    week_alerts = [
-        a
-        for a in all_alerts
-        if a.created_at and a.created_at.replace(tzinfo=timezone.utc) >= week_start
-    ]
+    today_alerts = [a for a in all_alerts if a.created_at and _aware(a.created_at) >= today_start]
+    week_alerts = [a for a in all_alerts if a.created_at and _aware(a.created_at) >= week_start]
 
     return AlertSummaryResponse(
         today=_period_stats(today_alerts),

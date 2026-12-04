@@ -10,8 +10,9 @@ when the score reaches the watch threshold, otherwise "normal".
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -39,6 +40,7 @@ SEVERITY_WEIGHTS = {"HIGH": 3, "MEDIUM": 2, "LOW": 1}
 DEFAULT_PERIOD = timedelta(days=7)
 THRESHOLD_PERIOD_DAYS = 7
 LEVEL_LABELS = {"normal": "Normal", "watch": "Watch", "action_needed": "Action needed"}
+DEFAULT_ZONE = "Asia/Manila"
 LEVEL_ORDER = {"action_needed": 2, "watch": 1, "normal": 0}
 CLASSROOM_ACCESS_DENIED = "Classroom access denied"
 
@@ -110,18 +112,32 @@ class Period:
         return Period(self.start - self.length, self.start)
 
 
-def resolve_period(from_: str | None, to: str | None, default=DEFAULT_PERIOD) -> Period:
-    """`from`/`to` as ISO dates or datetimes (a bare `to` date means the end of that day).
-    Missing `to` is now; missing `from` is `default` before `to`."""
-    start = parse_date_bound(from_, "from", end_of_day=False)
-    end = parse_date_bound(to, "to", end_of_day=True)
+async def analytics_zone(db: AsyncSession, school_id: UUID | None) -> ZoneInfo:
+    """The time zone that days, weeks and months follow: the school's stored time zone,
+    else Asia/Manila (also for a super admin looking across all schools)."""
+    name = None
+    if school_id is not None:
+        name = await db.scalar(
+            select(SchoolSettings.timezone).where(SchoolSettings.school_id == school_id)
+        )
+    try:
+        return ZoneInfo(name or DEFAULT_ZONE)
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo(DEFAULT_ZONE)
+
+
+def resolve_period(from_: str | None, to: str | None, tz: tzinfo, default=DEFAULT_PERIOD) -> Period:
+    """`from`/`to` as ISO dates or datetimes in `tz` (a bare `to` date means the end of
+    that day). Missing `to` is now; missing `from` is `default` before `to`."""
+    start = parse_date_bound(from_, "from", end_of_day=False, tz=tz)
+    end = parse_date_bound(to, "to", end_of_day=True, tz=tz)
     if end is None:
         end = datetime.now(timezone.utc)
     if start is None:
         start = end - default
     if start >= end:
         raise HTTPException(status_code=422, detail="from must be before to")
-    return Period(start, end)
+    return Period(start.astimezone(tz), end.astimezone(tz))
 
 
 def risk_level(score: int, action_needed: int, watch: float, action: float) -> str:

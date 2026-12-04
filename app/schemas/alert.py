@@ -839,6 +839,7 @@ class RoomRiskResponse(BaseModel):
     previous_from: datetime
     previous_to: datetime
     period_days: float
+    timezone: str
     weights: Dict[str, int]
     thresholds: Optional[RiskThresholdsOut] = None
     rooms: List[RoomRiskItem]

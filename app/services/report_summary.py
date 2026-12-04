@@ -1,12 +1,12 @@
 """Report summaries (C5): totals, risk, top words, categories and a trend over a period.
 
 Only counts and detected words are reported: no student names, no transcripts.
-Dates are UTC days, like the other analytics.
+Days, weeks and months follow the school's time zone (default Asia/Manila).
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Literal
 from uuid import UUID
 
@@ -25,6 +25,7 @@ from app.services.room_risk import (
     Counts,
     Period,
     alerts_in,
+    analytics_zone,
     compute_room_risk,
     resolve_rooms,
     trend,
@@ -37,20 +38,26 @@ MAX_CUSTOM_DAYS = 366
 TOP_WORDS = 10
 
 
-def _day_bounds(first: date, last: date) -> Period:
+def _day_bounds(first: date, last: date, tz: tzinfo) -> Period:
     return Period(
-        datetime.combine(first, time.min, tzinfo=timezone.utc),
-        datetime.combine(last, time.max, tzinfo=timezone.utc),
+        datetime.combine(first, time.min, tzinfo=tz),
+        datetime.combine(last, time.max, tzinfo=tz),
     )
 
 
 def resolve_report_period(
-    kind: ReportPeriod, from_: str | None, to: str | None, today: date | None = None
+    kind: ReportPeriod,
+    from_: str | None,
+    to: str | None,
+    tz: tzinfo,
+    today: date | None = None,
 ) -> Period:
     """daily: one day; weekly: the Monday-Sunday week; monthly: the calendar month. Each
     contains the reference date (`from`, else `to`, else today). custom: `from` to `to`."""
-    start = parse_date_bound(from_, "from", end_of_day=False)
-    end = parse_date_bound(to, "to", end_of_day=True)
+    start = parse_date_bound(from_, "from", end_of_day=False, tz=tz)
+    end = parse_date_bound(to, "to", end_of_day=True, tz=tz)
+    start = start.astimezone(tz) if start else None
+    end = end.astimezone(tz) if end else None
     if kind == "custom":
         if start is None or end is None:
             raise HTTPException(status_code=422, detail="custom period needs from and to")
@@ -62,17 +69,15 @@ def resolve_report_period(
             )
         return Period(start, end)
 
-    ref = (
-        start.date() if start else end.date() if end else today or datetime.now(timezone.utc).date()
-    )
+    ref = start.date() if start else end.date() if end else today or datetime.now(tz).date()
     if kind == "daily":
-        return _day_bounds(ref, ref)
+        return _day_bounds(ref, ref, tz)
     if kind == "weekly":
         monday = ref - timedelta(days=ref.weekday())
-        return _day_bounds(monday, monday + timedelta(days=6))
+        return _day_bounds(monday, monday + timedelta(days=6), tz)
     first = ref.replace(day=1)
     next_month = (first + timedelta(days=32)).replace(day=1)
-    return _day_bounds(first, next_month - timedelta(days=1))
+    return _day_bounds(first, next_month - timedelta(days=1), tz)
 
 
 def date_range_label(first: date, last: date) -> str:
@@ -91,13 +96,16 @@ def summary_line(counts: Counts) -> str:
 
 
 def _buckets(period: Period, granularity: str) -> list[Period]:
+    """Day or 7-day buckets from local midnight of the period's first day (period.start
+    carries the report's time zone)."""
+    tz = period.start.tzinfo
     step = timedelta(days=1 if granularity == "day" else 7)
-    start = datetime.combine(period.start.date(), time.min, tzinfo=timezone.utc)
+    day = period.start.date()
     buckets = []
-    while start <= period.end:
-        bucket_end = min(start + step - timedelta(microseconds=1), period.end)
-        buckets.append(Period(max(start, period.start), bucket_end))
-        start += step
+    while (start := datetime.combine(day, time.min, tzinfo=tz)) <= period.end:
+        bucket_end = datetime.combine(day + step - timedelta(days=1), time.max, tzinfo=tz)
+        buckets.append(Period(max(start, period.start), min(bucket_end, period.end)))
+        day += step
     return buckets
 
 
@@ -143,8 +151,11 @@ async def build_summary(
 ) -> ReportSummary:
     from app.routers.alerts import alert_load_options
 
-    period = resolve_report_period(period_kind, from_, to)
     scoped_school, rooms = await resolve_rooms(db, user, school_id, classroom_id)
+    zone = await analytics_zone(
+        db, scoped_school or (rooms[0].school_id if classroom_id and rooms else None)
+    )
+    period = resolve_report_period(period_kind, from_, to, zone)
     audience = "teacher" if is_room_scoped(user) else "school"
 
     query = alerts_in(
@@ -200,6 +211,7 @@ async def build_summary(
         from_=period.start,
         to=period.end,
         date_range_label=date_range_label(first, last),
+        timezone=zone.key,
         totals=ReportTotals(
             low=totals.low,
             medium=totals.medium,
@@ -220,5 +232,5 @@ async def build_summary(
         trend=trend_rows(alerts, period, granularity),
         per_room=per_room if show_rooms else None,
         generated_by=user.email,
-        generated_at=datetime.now(timezone.utc),
+        generated_at=datetime.now(zone),
     )

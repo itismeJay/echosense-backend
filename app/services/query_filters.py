@@ -1,4 +1,4 @@
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timezone, tzinfo
 from typing import Optional
 
 from fastapi import HTTPException
@@ -15,10 +15,12 @@ def parse_date_bound(
     field_name: str,
     *,
     end_of_day: bool,
+    tz: tzinfo = timezone.utc,
 ) -> Optional[datetime]:
     """Parse an ISO date or datetime query value to an aware UTC datetime.
 
-    A bare date means the start of that day, or its end when ``end_of_day``.
+    A bare date means the start of that day in ``tz``, or its end when ``end_of_day``; a
+    datetime without an offset is read in ``tz`` too.
     """
     if value is None:
         return None
@@ -36,12 +38,12 @@ def parse_date_bound(
             return datetime.combine(
                 parsed_date,
                 time.max if end_of_day else time.min,
-                tzinfo=timezone.utc,
-            )
+                tzinfo=tz,
+            ).astimezone(timezone.utc)
 
         parsed_datetime = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         if parsed_datetime.tzinfo is None:
-            parsed_datetime = parsed_datetime.replace(tzinfo=timezone.utc)
+            parsed_datetime = parsed_datetime.replace(tzinfo=tz)
         return parsed_datetime.astimezone(timezone.utc)
     except ValueError as exc:
         raise HTTPException(

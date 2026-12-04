@@ -67,6 +67,7 @@ class ReportSummary(BaseModel):
     from_: datetime = Field(serialization_alias="from")
     to: datetime
     date_range_label: str
+    timezone: str
     totals: ReportTotals
     rooms_by_level: Dict[str, int]
     top_words: List[WordCount]
