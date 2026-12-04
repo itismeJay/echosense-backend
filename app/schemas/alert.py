@@ -799,3 +799,46 @@ class AlertReviewRequest(BaseModel):
         if self.note is not None and self.outcome is None:
             raise ValueError("a note needs an outcome")
         return self
+
+
+class RiskTrend(BaseModel):
+    previous_score: int
+    change: int
+    change_percent: Optional[float] = None
+    direction: Literal["up", "down", "same"]
+
+
+class RoomRiskItem(BaseModel):
+    classroom_id: UUID
+    classroom_name: str
+    school_id: UUID
+    low: int
+    medium: int
+    high: int
+    total: int
+    action_needed: int
+    acknowledged: int
+    open: int
+    score: int
+    level: Literal["normal", "watch", "action_needed"]
+    level_label: str
+    watch_threshold: float
+    action_threshold: float
+    trend: RiskTrend
+
+
+class RiskThresholdsOut(BaseModel):
+    watch: int
+    action_needed: int
+    per_days: int = 7
+
+
+class RoomRiskResponse(BaseModel):
+    from_: datetime = Field(serialization_alias="from")
+    to: datetime
+    previous_from: datetime
+    previous_to: datetime
+    period_days: float
+    weights: Dict[str, int]
+    thresholds: Optional[RiskThresholdsOut] = None
+    rooms: List[RoomRiskItem]

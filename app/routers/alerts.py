@@ -26,6 +26,8 @@ from app.schemas.alert import (
     AlertAnalyticsResponse,
     AlertSummaryResponse,
     PeriodStats,
+    RiskThresholdsOut,
+    RoomRiskResponse,
     TopWord,
     TopWordsResponse,
     WordCount,
@@ -34,6 +36,13 @@ from app.schemas.alert import (
 from app.notifications.push import send_expo_pushes
 from app.routers.auth import require_alert_reviewer
 from app.services.query_filters import parse_date_bound
+from app.services.room_risk import (
+    SEVERITY_WEIGHTS,
+    compute_room_risk,
+    resolve_period,
+    resolve_rooms,
+    school_thresholds,
+)
 from app.services.notification_recipients import resolve_notification_recipients
 from app.services.device_auth import authenticate_edge_device
 from app.services.audit import (
@@ -706,6 +715,39 @@ async def get_top_words(
         total_alerts=len(alerts),
         total_detections=sum(item.count for item in words),
         words=words,
+    )
+
+
+@router.get("/analytics/room-risk", response_model=RoomRiskResponse)
+async def get_room_risk(
+    school_id: UUID | None = None,
+    classroom_id: UUID | None = None,
+    from_: str | None = Query(None, alias="from"),
+    to: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_alert_reviewer),
+):
+    """Per room: LOW/MEDIUM/HIGH counts, risk score (HIGH x3 + MEDIUM x2 + LOW x1),
+    level (normal / watch / action_needed) and trend against the previous period of the
+    same length. Default period: the last 7 days. needs_review alerts are left out.
+    Riskiest rooms first. See docs/room_risk.md."""
+    period = resolve_period(from_, to)
+    scoped_school, rooms = await resolve_rooms(db, current_user, school_id, classroom_id)
+    items = await compute_room_risk(db, current_user, school_id, rooms, period)
+    thresholds = None
+    if scoped_school is not None:
+        own = (await school_thresholds(db, [scoped_school]))[scoped_school]
+        thresholds = RiskThresholdsOut(watch=own.watch, action_needed=own.action_needed)
+    previous = period.previous()
+    return RoomRiskResponse(
+        from_=period.start,
+        to=period.end,
+        previous_from=previous.start,
+        previous_to=previous.end,
+        period_days=period.days,
+        weights=SEVERITY_WEIGHTS,
+        thresholds=thresholds,
+        rooms=[item.as_dict() for item in items],
     )
 
 

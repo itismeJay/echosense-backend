@@ -70,7 +70,10 @@ EVERYONE = [
 
 FORBIDDEN = {
     "admin_a": SUPER_ADMIN_ONLY,
-    "counselor_a": SUPER_ADMIN_ONLY + ADMIN_ONLY + SCHOOL_SETTINGS,
+    # Counselors may read settings and PATCH only risk_thresholds (an empty body is a 403).
+    "counselor_a": SUPER_ADMIN_ONLY
+    + ADMIN_ONLY
+    + [route for route in SCHOOL_SETTINGS if route != ("GET", "/school-settings")],
     "staff_a": SUPER_ADMIN_ONLY + ADMIN_ONLY + SCHOOL_SETTINGS + REPORTS,
 }
 
@@ -83,7 +86,8 @@ ALLOWED_READS = {
     "admin_a": [
         route for route in ADMIN_ONLY + SCHOOL_SETTINGS + REPORTS + EVERYONE if route[0] == "GET"
     ],
-    "counselor_a": [route for route in REPORTS + EVERYONE if route[0] == "GET"],
+    "counselor_a": [route for route in REPORTS + EVERYONE if route[0] == "GET"]
+    + [("GET", "/school-settings")],
     "staff_a": EVERYONE,
 }
 

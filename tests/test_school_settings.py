@@ -166,15 +166,16 @@ async def test_super_admin_edits_the_school_they_entered(client, org_identities)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("identity", ["counselor_a", "staff_a"])
-async def test_counselors_and_staff_cannot_read_or_edit(client, org_identities, identity):
+@pytest.mark.parametrize(("identity", "read_status"), [("counselor_a", 200), ("staff_a", 403)])
+async def test_counselors_and_staff_cannot_edit(client, org_identities, identity, read_status):
+    """Counselors may read the settings (and change only risk thresholds); staff nothing."""
     headers = auth_headers(org_identities[identity])
 
     read = await client.get("/school-settings", headers=headers)
     edit = await client.patch("/school-settings", json={"sensitivity": "strict"}, headers=headers)
     terms = await client.get("/school-settings/terms", headers=headers)
 
-    assert (read.status_code, edit.status_code, terms.status_code) == (403, 403, 403)
+    assert (read.status_code, edit.status_code, terms.status_code) == (read_status, 403, 403)
 
 
 @pytest.mark.asyncio
