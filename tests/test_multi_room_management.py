@@ -38,6 +38,18 @@ def _alert_payload(device_code: str, event_id=None, **overrides) -> dict:
     return payload
 
 
+async def add_adviser(context: dict, user_key: str, classroom_key: str) -> None:
+    """Make a context user a teacher of one more room (a device needs an adviser there)."""
+    async with AsyncSessionLocal() as session:
+        user = await session.get(User, context[user_key]["id"])
+        session.add(
+            ClassroomTeacher(
+                user_id=user.id, classroom_id=context[classroom_key], school_id=user.school_id
+            )
+        )
+        await session.commit()
+
+
 async def _create_school_context() -> dict:
     async with AsyncSessionLocal() as session:
         alpha = School(name="School Alpha")
@@ -399,6 +411,7 @@ async def test_historical_attribution_and_idempotent_replay_survive_move(
     prevent_external_notifications,
 ):
     admin_headers = auth_headers(rooms["alpha_admin"])
+    await add_adviser(rooms, "alpha_staff", "a102")
     created = await client.post(
         "/devices",
         json={
@@ -603,17 +616,17 @@ async def test_alert_derived_routes_hide_other_schools_and_unattributed_rows(
                 ),
                 AuditLog(
                     school_id=rooms["alpha"],
-                    action="UPDATE_CLASSROOM",
-                    resource="Classroom",
-                    status="SUCCESS",
-                    target="Classroom A101",
+                    action_done="UPDATE_CLASSROOM",
+                    affected_item_type="Classroom",
+                    result="SUCCESS",
+                    affected_item_name="Classroom A101",
                 ),
                 AuditLog(
                     school_id=rooms["beta"],
-                    action="UPDATE_CLASSROOM",
-                    resource="Classroom",
-                    status="SUCCESS",
-                    target="Classroom B201",
+                    action_done="UPDATE_CLASSROOM",
+                    affected_item_type="Classroom",
+                    result="SUCCESS",
+                    affected_item_name="Classroom B201",
                 ),
             ]
         )
@@ -655,9 +668,9 @@ async def test_alert_derived_routes_hide_other_schools_and_unattributed_rows(
     assert alpha_report.status_code == 201
     assert alpha_report.json()["total_incidents"] == 1
     assert [item["total_incidents"] for item in alpha_reports.json()] == [1]
-    alpha_targets = {item["target"] for item in alpha_audit.json()["items"]}
-    beta_targets = {item["target"] for item in beta_audit.json()["items"]}
-    super_targets = {item["target"] for item in super_audit.json()["items"]}
+    alpha_targets = {item["affected_item_name"] for item in alpha_audit.json()["items"]}
+    beta_targets = {item["affected_item_name"] for item in beta_audit.json()["items"]}
+    super_targets = {item["affected_item_name"] for item in super_audit.json()["items"]}
     assert "Classroom A101" in alpha_targets and "Classroom B201" not in alpha_targets
     assert "Classroom B201" in beta_targets and "Classroom A101" not in beta_targets
     assert {"Classroom A101", "Classroom B201"} <= super_targets

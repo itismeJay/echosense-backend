@@ -4,13 +4,13 @@ import json
 import logging
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, time, timezone, timedelta
 from enum import Enum
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from app.database import get_db
 from app.models.alert import Alert, AlertMatchedTerm
@@ -25,11 +25,24 @@ from app.schemas.alert import (
     AlertAnalyticsResponse,
     AlertSummaryResponse,
     PeriodStats,
+    RiskThresholdsOut,
+    RoomRiskResponse,
     TopWord,
+    TopWordsResponse,
     normalize_term,
 )
 from app.notifications.push import send_expo_pushes
-from app.routers.auth import require_admin_or_counselor, require_alert_reviewer
+from app.routers.auth import require_alert_reviewer
+from app.services.query_filters import parse_date_bound
+from app.services.word_counts import alert_categories, count_words, word_group_key  # noqa: F401
+from app.services.room_risk import (
+    SEVERITY_WEIGHTS,
+    analytics_zone,
+    compute_room_risk,
+    resolve_period,
+    resolve_rooms,
+    school_thresholds,
+)
 from app.services.notification_recipients import resolve_notification_recipients
 from app.services.device_auth import authenticate_edge_device
 from app.services.audit import (
@@ -38,8 +51,12 @@ from app.services.audit import (
     AuditStatus,
     record_audit_event,
 )
-from app.services.school_access import scope_alert_query
-from app.services.school_settings import decide_push, get_school_settings
+from app.services.school_access import resolve_school_scope, scope_alert_query
+from app.services.school_settings import (
+    NEEDS_REVIEW,
+    decide_push,
+    get_school_settings,
+)
 from typing import List, Optional
 from sqlalchemy.orm import selectinload
 
@@ -205,6 +222,13 @@ def alert_request_fingerprint(alert: AlertCreate) -> str:
     """Hash every canonical request field except untrusted legacy location."""
 
     payload = alert.model_dump(mode="python", exclude=FINGERPRINT_EXCLUDED_FIELDS)
+    if not payload.get("needs_review"):
+        # Keep fingerprints of requests sent before the field existed unchanged.
+        payload.pop("needs_review", None)
+    if not payload.get("action_needed") or alert._action_needed_from_marker:
+        # Same for action_needed, including when it was only read from supporting_evidence.
+        payload.pop("action_needed", None)
+        payload.pop("action_needed_reason", None)
     canonical = _canonical_fingerprint_value(payload)
     encoded = json.dumps(
         canonical,
@@ -357,6 +381,9 @@ async def create_alert(
         post_trigger_seconds=alert.post_trigger_seconds,
         trigger_timestamp=alert.trigger_timestamp,
         test_mode=alert.test_mode,
+        needs_review=alert.needs_review,
+        action_needed=alert.action_needed,
+        action_needed_reason=alert.action_needed_reason if alert.action_needed else None,
         delivery_status="stored",
         request_fingerprint=request_fingerprint,
         push_status="pending",
@@ -408,11 +435,26 @@ async def create_alert(
     )
     new_alert = result.scalar_one()
 
+    if new_alert.needs_review:
+        # Possible but uncertain: saved for review on the dashboard, never pushed.
+        new_alert.push_status = "skipped"
+        new_alert.push_last_error = NEEDS_REVIEW
+        await db.commit()
+        return hydrate_alert(new_alert)
+
+    # Who: the room's adviser(s) (B1) plus the school's counselors and admins, at every
+    # level; each one's own notify_high (HIGH/action_needed) / medium / low decides.
+    escalate = new_alert.action_needed or new_alert.severity.upper() == "HIGH"
+    level = "HIGH" if escalate else new_alert.severity.upper()
+    if level not in ("HIGH", "MEDIUM", "LOW"):
+        level = "HIGH"
+
     if new_alert.school_id is not None:
         school_settings = await get_school_settings(db, new_alert.school_id)
         decision = decide_push(
             school_settings,
-            new_alert.severity,
+            # action_needed is pushed like HIGH whatever its level.
+            "HIGH" if new_alert.action_needed else new_alert.severity,
             new_alert.event_start_timestamp
             or new_alert.trigger_timestamp
             or datetime.now(timezone.utc),
@@ -432,7 +474,20 @@ async def create_alert(
         school_id=new_alert.school_id,
         for_alert=True,
         classroom_id=new_alert.classroom_id,
+        # School-wide roles only when the alert belongs to a school.
+        include_counselors=new_alert.school_id is not None,
+        include_admins=new_alert.school_id is not None,
+        level=level,
     )
+    if not recipients.controlled_test_mode and not recipients.tokens:
+        # Old data (a room with a device but no adviser, no counselor, no phone tokens):
+        # the alert stays saved and visible; the sender records it as skipped.
+        logger.warning(
+            "[PUSH_NO_RECIPIENT] alert_id=%s classroom_id=%s severity=%s",
+            new_alert.id,
+            new_alert.classroom_id,
+            new_alert.severity,
+        )
     if not recipients.controlled_test_mode or recipients.failure_reason is None:
         asyncio.create_task(
             send_expo_pushes(
@@ -454,13 +509,23 @@ async def create_alert(
     return hydrate_alert(new_alert)
 
 
+def _analytics_query(current_user, school_id: UUID | None, classroom_id: UUID | None):
+    """Report data on alerts the user can see: a teacher only their assigned rooms,
+    admins and counselors their whole school, optionally one classroom."""
+    query = scope_alert_query(select(Alert), current_user, school_id)
+    if classroom_id is not None:
+        query = query.where(Alert.classroom_id == classroom_id)
+    return query
+
+
 @router.get("/analytics/categories", response_model=AlertAnalyticsResponse)
 async def get_category_analytics(
     school_id: UUID | None = None,
+    classroom_id: UUID | None = None,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(require_admin_or_counselor),
+    current_user=Depends(require_alert_reviewer),
 ):
-    result = await db.execute(scope_alert_query(select(Alert), current_user, school_id))
+    result = await db.execute(_analytics_query(current_user, school_id, classroom_id))
     alerts = result.scalars().all()
 
     by_category: dict = {}
@@ -478,11 +543,7 @@ async def get_category_analytics(
         if alert.duration_gate:
             by_duration_gate[alert.duration_gate] = by_duration_gate.get(alert.duration_gate, 0) + 1
 
-        try:
-            cats = json.loads(alert.categories or "[]")
-        except (json.JSONDecodeError, TypeError):
-            cats = []
-        for cat in cats:
+        for cat in alert_categories(alert):
             by_category[cat] = by_category.get(cat, 0) + 1
 
         try:
@@ -519,11 +580,7 @@ def _period_stats(alerts: list) -> PeriodStats:
         if a.language:
             lang_counter[a.language] += 1
 
-        try:
-            cats = json.loads(a.categories or "[]")
-        except (json.JSONDecodeError, TypeError):
-            cats = []
-        cat_counter.update(cats)
+        cat_counter.update(alert_categories(a))
 
     most_common_category = cat_counter.most_common(1)[0][0] if cat_counter else None
     most_common_language = lang_counter.most_common(1)[0][0] if lang_counter else None
@@ -538,29 +595,106 @@ def _period_stats(alerts: list) -> PeriodStats:
     )
 
 
+class SeverityFilter(str, Enum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+
+
+@router.get("/analytics/top-words", response_model=TopWordsResponse)
+async def get_top_words(
+    school_id: UUID | None = None,
+    classroom_id: UUID | None = None,
+    from_: str | None = Query(None, alias="from"),
+    to: str | None = None,
+    severity: SeverityFilter | None = None,
+    include_review: bool = False,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_alert_reviewer),
+):
+    """How many times each monitored word was detected, most frequent first.
+
+    A word counts once per alert. Spelling variants are grouped under one word.
+    needs_review alerts are left out unless include_review=true.
+    """
+    zone = await analytics_zone(db, resolve_school_scope(current_user, school_id))
+    date_from = parse_date_bound(from_, "from", end_of_day=False, tz=zone)
+    date_to = parse_date_bound(to, "to", end_of_day=True, tz=zone)
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=422, detail="from must not be after to")
+
+    query = _analytics_query(current_user, school_id, classroom_id).options(*alert_load_options())
+    if not include_review:
+        query = query.where(Alert.needs_review.is_(False))
+    if severity is not None:
+        query = query.where(func.upper(Alert.severity) == severity.value)
+    if date_from is not None:
+        query = query.where(Alert.created_at >= date_from)
+    if date_to is not None:
+        query = query.where(Alert.created_at <= date_to)
+    alerts = (await db.execute(query)).scalars().unique().all()
+    words = count_words(alerts)
+    return TopWordsResponse(
+        total_alerts=len(alerts),
+        total_detections=sum(item.count for item in words),
+        words=words,
+    )
+
+
+@router.get("/analytics/room-risk", response_model=RoomRiskResponse)
+async def get_room_risk(
+    school_id: UUID | None = None,
+    classroom_id: UUID | None = None,
+    from_: str | None = Query(None, alias="from"),
+    to: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_alert_reviewer),
+):
+    """Per room: LOW/MEDIUM/HIGH counts, risk score (HIGH x3 + MEDIUM x2 + LOW x1),
+    level (normal / watch / action_needed) and trend against the previous period of the
+    same length. Default period: the last 7 days. needs_review alerts are left out.
+    Riskiest rooms first. See docs/room_risk.md."""
+    scoped_school, rooms = await resolve_rooms(db, current_user, school_id, classroom_id)
+    zone = await analytics_zone(
+        db, scoped_school or (rooms[0].school_id if classroom_id and rooms else None)
+    )
+    period = resolve_period(from_, to, zone)
+    items = await compute_room_risk(db, current_user, school_id, rooms, period)
+    thresholds = None
+    if scoped_school is not None:
+        own = (await school_thresholds(db, [scoped_school]))[scoped_school]
+        thresholds = RiskThresholdsOut(watch=own.watch, action_needed=own.action_needed)
+    previous = period.previous()
+    return RoomRiskResponse(
+        from_=period.start,
+        to=period.end,
+        previous_from=previous.start,
+        previous_to=previous.end,
+        period_days=period.days,
+        timezone=zone.key,
+        weights=SEVERITY_WEIGHTS,
+        thresholds=thresholds,
+        rooms=[item.as_dict() for item in items],
+    )
+
+
 @router.get("/analytics/summary", response_model=AlertSummaryResponse)
 async def get_summary_analytics(
     school_id: UUID | None = None,
+    classroom_id: UUID | None = None,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(require_admin_or_counselor),
+    current_user=Depends(require_alert_reviewer),
 ):
-    now = datetime.now(timezone.utc)
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    week_start = today_start - timedelta(days=today_start.weekday())
+    zone = await analytics_zone(db, resolve_school_scope(current_user, school_id))
+    today = datetime.now(zone).date()
+    today_start = datetime.combine(today, time.min, tzinfo=zone)
+    week_start = datetime.combine(today - timedelta(days=today.weekday()), time.min, tzinfo=zone)
 
-    all_result = await db.execute(scope_alert_query(select(Alert), current_user, school_id))
+    all_result = await db.execute(_analytics_query(current_user, school_id, classroom_id))
     all_alerts = all_result.scalars().all()
 
-    today_alerts = [
-        a
-        for a in all_alerts
-        if a.created_at and a.created_at.replace(tzinfo=timezone.utc) >= today_start
-    ]
-    week_alerts = [
-        a
-        for a in all_alerts
-        if a.created_at and a.created_at.replace(tzinfo=timezone.utc) >= week_start
-    ]
+    today_alerts = [a for a in all_alerts if a.created_at and _aware(a.created_at) >= today_start]
+    week_alerts = [a for a in all_alerts if a.created_at and _aware(a.created_at) >= week_start]
 
     return AlertSummaryResponse(
         today=_period_stats(today_alerts),
@@ -581,6 +715,8 @@ async def get_alerts(
     language: Optional[LanguageCode] = None,
     duration_gate: Optional[str] = None,
     status: AlertReviewStatus | None = None,
+    needs_review: bool | None = None,
+    action_needed: bool | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     skip: int = Query(default=0, ge=0),
@@ -591,6 +727,10 @@ async def get_alerts(
     query = scope_alert_query(select(Alert), current_user, school_id)
     if status is not None:
         query = query.where(Alert.status == status)
+    if needs_review is not None:
+        query = query.where(Alert.needs_review.is_(needs_review))
+    if action_needed is not None:
+        query = query.where(Alert.action_needed.is_(action_needed))
     if date_from is not None:
         query = query.where(Alert.created_at >= _aware(date_from))
     if date_to is not None:
@@ -647,8 +787,27 @@ async def review_alert(
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
     previous = alert.status
-    if previous != body.status:
+    previous_outcome = alert.review_outcome
+    previous_note = alert.review_note
+    # Back to "needs review" clears the conclusion; otherwise keep it unless a new one is sent.
+    if body.status == "active":
+        new_outcome, new_note = None, None
+    elif body.outcome is not None:
+        new_outcome, new_note = body.outcome, body.note
+    else:
+        new_outcome, new_note = previous_outcome, previous_note
+    if (previous, previous_outcome, previous_note) != (body.status, new_outcome, new_note):
         alert.status = body.status
+        alert.review_outcome = new_outcome
+        alert.review_note = new_note
+        # The first person to mark it handled is its acknowledger; back to active clears it.
+        newly_acknowledged = body.status != "active" and alert.acknowledged_at is None
+        if body.status == "active":
+            alert.acknowledged_by_user_id = None
+            alert.acknowledged_at = None
+        elif newly_acknowledged:
+            alert.acknowledged_by_user_id = current_user.id
+            alert.acknowledged_at = datetime.now(timezone.utc)
         await record_audit_event(
             db,
             request,
@@ -659,12 +818,23 @@ async def review_alert(
             resource_id=alert.id,
             target=alert.classroom_name_snapshot or alert.location,
             description="User changed an alert's review status.",
-            metadata={"previous_status": previous, "new_status": body.status},
+            # The note itself stays out of the audit log; only whether one exists.
+            metadata={
+                "previous_status": previous,
+                "new_status": body.status,
+                "previous_outcome": previous_outcome,
+                "new_outcome": new_outcome,
+                "has_note": new_note is not None,
+                "acknowledged": newly_acknowledged,
+            },
             school_id=alert.school_id,
         )
         await db.commit()
     result = await db.execute(
-        select(Alert).where(Alert.id == alert_id).options(*alert_load_options())
+        select(Alert)
+        .where(Alert.id == alert_id)
+        .options(*alert_load_options())
+        .execution_options(populate_existing=True)
     )
     return hydrate_alert(result.scalar_one())
 

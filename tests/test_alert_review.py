@@ -123,14 +123,14 @@ async def test_review_is_audited_once_per_change_with_the_school(client, org_ide
 
     async with AsyncSessionLocal() as session:
         rows = (
-            (await session.execute(select(AuditLog).where(AuditLog.action == "REVIEW_ALERT")))
+            (await session.execute(select(AuditLog).where(AuditLog.action_done == "REVIEW_ALERT")))
             .scalars()
             .all()
         )
     assert len(rows) == 1
-    assert rows[0].actor_email == "staff_a@org.test"
+    assert rows[0].done_by_email == "staff_a@org.test"
     assert rows[0].school_id == org_identities["school_a_id"]
-    assert rows[0].resource_id == str(alert_id)
+    assert rows[0].affected_item_id == str(alert_id)
 
 
 @pytest.mark.asyncio

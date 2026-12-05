@@ -4,6 +4,25 @@ from sqlalchemy.orm import relationship
 
 from app.database import Base
 
+# Each role's notify_* defaults for new accounts; teachers (staff) and unknown roles get
+# low off / medium on / high on. Existing users got the same by migration 0028.
+ROLE_NOTIFICATION_DEFAULTS = {
+    "staff": {"notify_low": False, "notify_medium": True, "notify_high": True},
+    "counselor": {"notify_low": False, "notify_medium": False, "notify_high": True},
+    "admin": {"notify_low": False, "notify_medium": False, "notify_high": False},
+}
+
+
+def role_notification_defaults(role: str | None) -> dict[str, bool]:
+    return dict(ROLE_NOTIFICATION_DEFAULTS.get(role or "", ROLE_NOTIFICATION_DEFAULTS["staff"]))
+
+
+def _role_default(field: str):
+    def default(context) -> bool:
+        return role_notification_defaults(context.get_current_parameters().get("role"))[field]
+
+    return default
+
 
 class User(Base):
     __tablename__ = "users"
@@ -21,5 +40,16 @@ class User(Base):
     )
     is_super_admin = Column(Boolean, nullable=False, default=False, server_default="false")
     must_change_password = Column(Boolean, nullable=False, default=False, server_default="false")
+    # Own push settings (migration 0028). notify_high covers HIGH and action_needed.
+    # Defaults depend on the role (ROLE_NOTIFICATION_DEFAULTS).
+    notify_low = Column(
+        Boolean, nullable=False, default=_role_default("notify_low"), server_default="false"
+    )
+    notify_medium = Column(
+        Boolean, nullable=False, default=_role_default("notify_medium"), server_default="true"
+    )
+    notify_high = Column(
+        Boolean, nullable=False, default=_role_default("notify_high"), server_default="true"
+    )
 
     school = relationship("School", back_populates="users", lazy="joined")

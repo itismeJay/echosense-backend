@@ -52,7 +52,7 @@ async def _seed_global_terms(*texts: str) -> list[int]:
 async def _audit(action: str) -> list[AuditLog]:
     async with AsyncSessionLocal() as session:
         result = await session.execute(
-            select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id)
+            select(AuditLog).where(AuditLog.action_done == action).order_by(AuditLog.id)
         )
         return list(result.scalars().all())
 
@@ -117,18 +117,25 @@ async def test_school_admin_edits_only_own_school_and_it_is_audited(client, org_
 
     [event] = await _audit("UPDATE_SCHOOL_SETTINGS")
     assert event.school_id == org_identities["school_a_id"]
-    assert event.actor_email == "admin_a@org.test"
-    assert event.metadata_json["changed_fields"] == ["push_levels", "school_hours", "sensitivity"]
-    assert event.metadata_json["previous_values"]["push_levels"] == ["HIGH", "MEDIUM"]
-    assert event.metadata_json["new_values"]["sensitivity"] == "strict"
+    assert event.done_by_email == "admin_a@org.test"
+    assert event.extra_details["changed_fields"] == ["push_levels", "school_hours", "sensitivity"]
+    assert event.extra_details["previous_values"]["push_levels"] == ["HIGH", "MEDIUM"]
+    assert event.extra_details["new_values"]["sensitivity"] == "strict"
 
 
 @pytest.mark.asyncio
 async def test_unchanged_update_writes_no_audit_event(client, org_identities):
+    headers = auth_headers(org_identities["admin_a"])
+    current = await client.get("/school-settings", headers=headers)
+    assert current.status_code == 200
+
     response = await client.patch(
         "/school-settings",
-        json={"push_levels": ["MEDIUM", "HIGH"], "sensitivity": "normal"},
-        headers=auth_headers(org_identities["admin_a"]),
+        json={
+            "push_levels": current.json()["push_levels"],
+            "sensitivity": current.json()["sensitivity"],
+        },
+        headers=headers,
     )
 
     assert response.status_code == 200
@@ -159,15 +166,16 @@ async def test_super_admin_edits_the_school_they_entered(client, org_identities)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("identity", ["counselor_a", "staff_a"])
-async def test_counselors_and_staff_cannot_read_or_edit(client, org_identities, identity):
+@pytest.mark.parametrize(("identity", "read_status"), [("counselor_a", 200), ("staff_a", 403)])
+async def test_counselors_and_staff_cannot_edit(client, org_identities, identity, read_status):
+    """Counselors may read the settings (and change only risk thresholds); staff nothing."""
     headers = auth_headers(org_identities[identity])
 
     read = await client.get("/school-settings", headers=headers)
     edit = await client.patch("/school-settings", json={"sensitivity": "strict"}, headers=headers)
     terms = await client.get("/school-settings/terms", headers=headers)
 
-    assert (read.status_code, edit.status_code, terms.status_code) == (403, 403, 403)
+    assert (read.status_code, edit.status_code, terms.status_code) == (read_status, 403, 403)
 
 
 @pytest.mark.asyncio
@@ -222,7 +230,7 @@ async def test_school_words_and_disabled_global_words_are_per_school(client, org
     assert all(term["enabled_for_school"] for term in b_terms.json()["global_terms"])
     assert b_terms.json()["school_terms"] == []
 
-    assert [event.target for event in await _audit("ADD_SCHOOL_TERM")] == ["local word"]
+    assert [event.affected_item_name for event in await _audit("ADD_SCHOOL_TERM")] == ["local word"]
     [disabled_event] = await _audit("DISABLE_GLOBAL_TERM")
     assert disabled_event.school_id == org_identities["school_a_id"]
 
@@ -277,7 +285,7 @@ async def test_a_school_cannot_delete_another_schools_word(client, org_identitie
 
     assert foreign.status_code == 404
     assert own.status_code == 204
-    assert [event.target for event in await _audit("DELETE_SCHOOL_TERM")] == ["a only"]
+    assert [event.affected_item_name for event in await _audit("DELETE_SCHOOL_TERM")] == ["a only"]
 
 
 # --- push decision -------------------------------------------------------------------
@@ -336,7 +344,8 @@ def test_overnight_hours_belong_to_the_day_they_start():
     [
         ("HIGH", TUESDAY_0800_MANILA, True, False, None),
         ("medium", TUESDAY_0800_MANILA, True, False, None),
-        ("LOW", TUESDAY_0800_MANILA, False, False, "severity_push_disabled"),
+        # Levels are per user now (notify_*); the school only gates school hours.
+        ("LOW", TUESDAY_0800_MANILA, True, False, None),
         ("HIGH", SATURDAY_1000_MANILA, False, True, "outside_school_hours"),
     ],
 )
@@ -384,30 +393,23 @@ async def _set_school_settings(**values) -> None:
         await session.commit()
 
 
+@pytest.mark.parametrize("push_levels", [["HIGH", "MEDIUM"], ["HIGH", "MEDIUM", "LOW"], ["LOW"]])
 @pytest.mark.asyncio
-async def test_default_push_levels_skip_low_but_store_it(client, prevent_external_notifications):
+async def test_school_push_levels_no_longer_decide_push(
+    client, prevent_external_notifications, push_levels
+):
+    """Replaced by each user's notify_* settings: the school value is ignored."""
+
+    await _set_school_settings(push_levels=push_levels)
+
     low = await client.post("/alerts/", json=_alert("low"))
     high = await client.post("/alerts/", json=_alert("high"))
 
     assert low.status_code == 200 and high.status_code == 200
-    assert low.json()["push_status"] == "skipped"
-    assert low.json()["outside_school_hours"] is False
     stored_low = await _stored_alert(low.json()["id"])
-    assert stored_low.push_last_error == "severity_push_disabled"
+    assert stored_low.push_last_error != "severity_push_disabled"
     pushed_severities = [call.args[2] for call in prevent_external_notifications.await_args_list]
-    assert pushed_severities == ["HIGH"]
-
-
-@pytest.mark.asyncio
-async def test_school_can_turn_on_low_pushes(client, prevent_external_notifications):
-    await _set_school_settings(push_levels=["LOW"])
-
-    low = await client.post("/alerts/", json=_alert("low"))
-    high = await client.post("/alerts/", json=_alert("high"))
-
-    assert [call.args[2] for call in prevent_external_notifications.await_args_list] == ["LOW"]
-    assert high.json()["push_status"] == "skipped"
-    assert low.json()["push_status"] != "skipped"
+    assert "HIGH" in pushed_severities
 
 
 @pytest.mark.asyncio
@@ -554,3 +556,16 @@ async def test_unassigned_device_gets_409(client):
     )
 
     assert response.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_default_user_settings_do_not_push_low(client, prevent_external_notifications):
+    """notify_low defaults off: LOW reaches the sender with no tokens (recorded skipped)."""
+
+    await _set_school_settings()
+
+    await client.post("/alerts/", json=_alert("low"))
+    await client.post("/alerts/", json=_alert("high"))
+
+    calls = {call.args[2]: call.args[0] for call in prevent_external_notifications.await_args_list}
+    assert calls["LOW"] == []

@@ -63,13 +63,13 @@ async def test_a_reset_is_audited_without_the_password(client, org_identities):
 
     async with AsyncSessionLocal() as session:
         [event] = (
-            await session.scalars(select(AuditLog).where(AuditLog.action == "RESET_PASSWORD"))
+            await session.scalars(select(AuditLog).where(AuditLog.action_done == "RESET_PASSWORD"))
         ).all()
-    assert event.actor_email == org_identities["admin_a"]["email"]
-    assert event.target == org_identities["staff_a"]["email"]
+    assert event.done_by_email == org_identities["admin_a"]["email"]
+    assert event.affected_item_name == org_identities["staff_a"]["email"]
     assert event.school_id == org_identities["school_a_id"]
     stored = " ".join(
-        str(value) for value in (event.description, event.metadata_json, event.target)
+        str(value) for value in (event.details, event.extra_details, event.affected_item_name)
     )
     assert temporary not in stored
 

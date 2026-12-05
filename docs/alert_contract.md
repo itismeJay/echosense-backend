@@ -42,6 +42,22 @@ bearer JWT authentication remains separate for frontend and admin routes.
 - `event_end_timestamp`: timezone-aware timestamp not earlier than the start
 
 `test_mode` defaults to false. `TEST` and `test_mode=true` must appear together.
+
+`needs_review` (top level, default false) marks a possible but uncertain detection. The
+older form, the string `needs_review:true` inside `severity_evidence.supporting_evidence`,
+is also accepted and sets it to true. A `needs_review` alert is stored and returned in alert
+responses (`needs_review: true`, `push_status: "skipped"`), but is never pushed. `GET /alerts/`
+accepts `?needs_review=true|false`. A false value is left out of the duplicate fingerprint,
+so retries of requests sent before the field existed still match.
+
+`action_needed` (top level, default false) and `action_needed_reason` (optional, at most
+200 characters) are the edge's A8 flag: the alert needs prompt action (threat, self-harm,
+repeated HIGH). Edges that do not send the top-level fields may put `action_needed:true`
+and `action_needed_reason:<text>` in `severity_evidence.supporting_evidence`; the backend
+then sets both fields from there (reason trimmed to 200). Both are stored and returned in
+alert responses; `GET /alerts/` accepts `?action_needed=true|false`. Like `needs_review`, a
+false value (or one read only from supporting_evidence) is left out of the duplicate
+fingerprint.
 Test ingestion also requires `ECHOSENSE_ALLOW_TEST_ALERTS=true`; it is false by
 default and on the declared Render service.
 
@@ -165,6 +181,67 @@ first and accepts optional `event_id`, evidence filters, `skip >= 0`, and
 shape for existing clients.
 
 There are no WebSockets or server-sent events; clients poll.
+
+### Who sees an alert
+
+- The classroom's advisers (teachers, `role=staff`, assigned to the room with
+  `PUT /users/{id}/classrooms`): every alert of their own rooms (LOW, MEDIUM, HIGH,
+  `needs_review`), and the report analytics (`GET /alerts/analytics/categories`,
+  `GET /alerts/analytics/summary`) limited to those rooms.
+- Counselors and school admins: every alert and the analytics of every room in their
+  own school. Saved reports (`/reports`) stay admin/counselor only.
+- Never another school: a foreign `school_id` is 403, a foreign alert id is 404.
+- The analytics endpoints accept `?classroom_id=` to narrow to one room.
+
+### Push routing
+
+| Alert | Candidate recipients | Each one's own setting that must be on |
+| --- | --- | --- |
+| HIGH, or `action_needed: true` (any level) | the room's advisers, the school's counselors and admins | `notify_high` |
+| MEDIUM | the room's advisers, the school's counselors and admins | `notify_medium` |
+| LOW | the room's advisers, the school's counselors and admins | `notify_low` |
+| `needs_review: true` | nobody (wins over `action_needed`) | — |
+
+Defaults (low/medium/high): teacher off/on/on, counselor off/off/on, admin off/off/off.
+
+Each user edits only their own settings with `GET/PATCH /me/notification-settings`
+(migration 0028, audited `UPDATE_SETTINGS` on `User`). School hours still apply. The
+school's old `push_levels` setting is ignored (still returned for older clients).
+`GET /classrooms/notification-warnings` also lists `classroom_without_high_notifications`
+("Classroom X: nobody will be notified of threats") for a room with a device where no
+adviser or counselor has `notify_high` on (admins don't count).
+
+School admins are not pushed alerts. So that a room's alerts always reach someone:
+
+- A device cannot be added, claimed, assigned or moved into a classroom with no adviser
+  (409, "Classroom X has no adviser. Assign a teacher to it before adding a device…").
+- The last adviser of a classroom that has a device cannot be removed from it
+  (`PUT /users/{id}/classrooms`) or deleted (`DELETE /users/{id}`) (409).
+- `GET /classrooms/notification-warnings` (admins: their school; super admins:
+  `?school_id=` or all) lists `classroom_without_adviser` (a room with a device but no
+  adviser, from older data) and `school_without_counselor`, each with a `message`, e.g.
+  "Classroom 2 has no adviser: alerts won't notify anyone".
+- If an alert still finds no recipient, it is saved and visible as usual, its push is
+  recorded as skipped (`no_valid_recipients`), and the backend logs
+  `[PUSH_NO_RECIPIENT] alert_id=<id> classroom_id=<id> severity=<level>`. The school's push levels and school hours still
+apply; an `action_needed` alert is checked against the HIGH push level. A skipped push is
+`push_status: "skipped"` with the reason in `push_last_error`.
+
+### Acknowledged by
+
+When an alert is first moved out of `active` (`POST /alerts/{id}/review` with
+`reviewed` or `resolved`), the backend stores who did it and when. Responses carry:
+
+```json
+"acknowledged_by": {"id": 12, "name": "teacher@school.example", "role": "staff"},
+"acknowledged_at": "2026-12-02T03:04:05Z"
+```
+
+`name` is the user's email (users have no display name). `role` is `admin`,
+`counselor`, `staff` or `super_admin`. Later status changes keep the first acknowledger;
+moving the alert back to `active` clears both. Only users who can see the alert can
+review it (others get 404). The change is audit-logged as `REVIEW_ALERT` with
+`metadata.acknowledged`. Both fields are null until acknowledged.
 
 ## Notification payload
 

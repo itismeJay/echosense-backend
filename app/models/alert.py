@@ -130,6 +130,11 @@ class Alert(Base):
             name="ck_alerts_push_status",
         ),
         CheckConstraint(
+            "review_outcome IS NULL OR review_outcome IN "
+            "('confirmed_bullying', 'false_alert', 'joking_banter', 'misheard')",
+            name="ck_alerts_review_outcome",
+        ),
+        CheckConstraint(
             "push_attempt_count >= 0",
             name="ck_alerts_push_attempt_count",
         ),
@@ -203,6 +208,15 @@ class Alert(Base):
     test_mode = Column(Boolean, nullable=False, default=False, server_default="false")
     # Stored but not pushed: the event happened outside the school's configured hours.
     outside_school_hours = Column(Boolean, nullable=False, default=False, server_default="false")
+    # Possible but uncertain detection from the edge: dashboard only, never pushed.
+    needs_review = Column(
+        Boolean, nullable=False, default=False, server_default="false", index=True
+    )
+    # The edge says this needs prompt action (threat, self-harm, repeated HIGH).
+    action_needed = Column(
+        Boolean, nullable=False, default=False, server_default="false", index=True
+    )
+    action_needed_reason = Column(String(200), nullable=True)
     delivery_status = Column(String(20), nullable=False, default="stored", server_default="stored")
     request_fingerprint = Column(String(64), nullable=True)
     push_status = Column(
@@ -219,6 +233,15 @@ class Alert(Base):
     duration = Column(Float, nullable=False)
     location = Column(String, default="Classroom")
     status = Column(String, default="active")
+    review_outcome = Column(String(30), nullable=True)
+    review_note = Column(String(500), nullable=True)
+    # Who first marked the alert reviewed/resolved, and when; cleared if set back to active.
+    acknowledged_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_alerts_acknowledged_by_user_id"),
+        nullable=True,
+    )
+    acknowledged_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     # Rich evidence from the edge device (all nullable for backward compat)
@@ -257,6 +280,7 @@ class Alert(Base):
         order_by="AlertMatchedTerm.id",
     )
     edge_device = relationship("EdgeDevice", back_populates="alerts", lazy="selectin")
+    acknowledged_by_user = relationship("User", lazy="selectin")
 
     @property
     def device_id(self):

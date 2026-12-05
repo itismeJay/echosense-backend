@@ -253,17 +253,17 @@ async def test_super_admin_filters_audit_history_by_school(client, org_identitie
         session.add_all(
             [
                 AuditLog(
-                    action="UPDATE_CLASSROOM",
-                    resource="Classroom",
-                    status="SUCCESS",
-                    actor_email="admin_a@org.test",
+                    action_done="UPDATE_CLASSROOM",
+                    affected_item_type="Classroom",
+                    result="SUCCESS",
+                    done_by_email="admin_a@org.test",
                     school_id=org_identities["school_a_id"],
                 ),
                 AuditLog(
-                    action="UPDATE_CLASSROOM",
-                    resource="Classroom",
-                    status="SUCCESS",
-                    actor_email="admin_b@org.test",
+                    action_done="UPDATE_CLASSROOM",
+                    affected_item_type="Classroom",
+                    result="SUCCESS",
+                    done_by_email="admin_b@org.test",
                     school_id=org_identities["school_b_id"],
                 ),
             ]
@@ -273,14 +273,14 @@ async def test_super_admin_filters_audit_history_by_school(client, org_identitie
 
     school_b = await client.get(
         "/audit-logs",
-        params={"school_id": str(org_identities["school_b_id"]), "action": "UPDATE_CLASSROOM"},
+        params={"school_id": str(org_identities["school_b_id"]), "action_done": "UPDATE_CLASSROOM"},
         headers=headers,
     )
     everything = await client.get(
-        "/audit-logs", params={"action": "UPDATE_CLASSROOM"}, headers=headers
+        "/audit-logs", params={"action_done": "UPDATE_CLASSROOM"}, headers=headers
     )
 
-    assert [item["actor_email"] for item in school_b.json()["items"]] == ["admin_b@org.test"]
+    assert [item["done_by_email"] for item in school_b.json()["items"]] == ["admin_b@org.test"]
     assert everything.json()["total"] == 2
 
 

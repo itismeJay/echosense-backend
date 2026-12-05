@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -67,3 +68,18 @@ class ClassroomResponse(BaseModel):
     updated_at: datetime
     devices: list[ClassroomDeviceSummary] = Field(default_factory=list)
     teachers: list[ClassroomTeacherSummary] = Field(default_factory=list)
+
+
+class NotificationWarning(BaseModel):
+    """A gap that stops alerts from notifying someone."""
+
+    type: Literal[
+        "classroom_without_adviser",
+        "classroom_without_high_notifications",
+        "school_without_counselor",
+    ]
+    school_id: UUID
+    school_name: str
+    classroom_id: UUID | None = None
+    classroom_name: str | None = None
+    message: str

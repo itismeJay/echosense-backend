@@ -3,7 +3,7 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from app.languages import DictionaryLanguageCode
 
@@ -42,11 +42,30 @@ class SchoolHours(BaseModel):
         return value.replace(second=0, microsecond=0, tzinfo=None)
 
 
+class RiskThresholds(BaseModel):
+    """Room risk score thresholds per 7 days: Watch from `watch`, Action needed from
+    `action_needed` (docs/room_risk.md)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    watch: int = Field(ge=1, le=100000)
+    action_needed: int = Field(ge=2, le=100000)
+
+    @model_validator(mode="after")
+    def check_order(self):
+        if self.action_needed <= self.watch:
+            raise ValueError("action_needed must be greater than watch")
+        return self
+
+
 class SchoolSettingsOut(BaseModel):
     school_id: UUID
+    # Deprecated: no longer used for push. Each user's notify_* settings decide
+    # (GET/PATCH /me/notification-settings). Kept so older clients still parse.
     push_levels: list[PushLevel]
     school_hours: SchoolHours
     sensitivity: Sensitivity
+    risk_thresholds: RiskThresholds
     updated_at: datetime | None = None
 
 
@@ -56,6 +75,7 @@ class SchoolSettingsUpdate(BaseModel):
     push_levels: list[PushLevel] | None = Field(default=None, max_length=3)
     school_hours: SchoolHours | None = None
     sensitivity: Sensitivity | None = None
+    risk_thresholds: RiskThresholds | None = None
 
     @field_validator("push_levels")
     @classmethod

@@ -223,7 +223,7 @@ async def test_principal_created_in_a_school_cannot_reach_platform_data(client, 
 
     own_logs = await client.get("/audit-logs", headers=auth_headers(principal))
     assert own_logs.status_code == 200
-    targets = {item.get("target") for item in own_logs.json()["items"]}
+    targets = {item.get("affected_item_name") for item in own_logs.json()["items"]}
     assert "principal@school-b.test" in targets
     assert "teacher@school-a.test" not in targets
 

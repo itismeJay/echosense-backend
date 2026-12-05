@@ -95,14 +95,14 @@ async def test_service_records_safe_context_and_timezone_aware_timestamps():
             await session.execute(select(AuditLog).where(AuditLog.id == event_id))
         ).scalar_one()
 
-    assert event.occurred_at.tzinfo is not None
-    assert event.created_at.tzinfo is not None
-    assert event.occurred_at.utcoffset() == timezone.utc.utcoffset(datetime.now(timezone.utc))
-    assert event.created_at.utcoffset() == timezone.utc.utcoffset(datetime.now(timezone.utc))
+    assert event.done_at.tzinfo is not None
+    assert event.saved_at.tzinfo is not None
+    assert event.done_at.utcoffset() == timezone.utc.utcoffset(datetime.now(timezone.utc))
+    assert event.saved_at.utcoffset() == timezone.utc.utcoffset(datetime.now(timezone.utc))
     assert event.ip_address == "127.0.0.1"
-    assert event.user_agent == "Audit Service Test"
+    assert event.browser_or_app == "Audit Service Test"
     assert event.request_id == "e184bc9e-4ea6-45a5-a060-b47378842003"
-    assert event.metadata_json == {"safe": True}
+    assert event.extra_details == {"safe": True}
 
 
 @pytest.mark.asyncio
@@ -144,9 +144,9 @@ async def test_database_rejects_audit_update_delete_and_truncate():
         event_id = event.id
 
     statements = [
-        update(AuditLog).where(AuditLog.id == event_id).values(status="SUCCESS"),
+        update(AuditLog).where(AuditLog.id == event_id).values(result="SUCCESS"),
         delete(AuditLog).where(AuditLog.id == event_id),
-        text("TRUNCATE TABLE audit_logs"),
+        text("TRUNCATE TABLE activity_log"),
     ]
     for statement in statements:
         async with AsyncSessionLocal() as session:
@@ -159,4 +159,4 @@ async def test_database_rejects_audit_update_delete_and_truncate():
         event = (
             await session.execute(select(AuditLog).where(AuditLog.id == event_id))
         ).scalar_one()
-        assert event.status == "FAILURE"
+        assert event.result == "FAILURE"

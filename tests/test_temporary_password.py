@@ -134,9 +134,11 @@ async def test_change_password_clears_flag_and_unblocks_routes(client, org_ident
     assert new_login.json()["must_change_password"] is False
 
     async with AsyncSessionLocal() as session:
-        event = await session.scalar(select(AuditLog).where(AuditLog.action == "CHANGE_PASSWORD"))
-    assert event.metadata_json == {"was_temporary": True}
-    assert NEW_PASSWORD not in str(event.metadata_json)
+        event = await session.scalar(
+            select(AuditLog).where(AuditLog.action_done == "CHANGE_PASSWORD")
+        )
+    assert event.extra_details == {"was_temporary": True}
+    assert NEW_PASSWORD not in str(event.extra_details)
 
 
 @pytest.mark.asyncio
@@ -165,7 +167,7 @@ async def test_change_password_rejects_wrong_current_password(client, org_identi
     async with AsyncSessionLocal() as session:
         user = await session.scalar(select(User).where(User.email == "new.teacher@org.test"))
         failures = await session.scalar(
-            select(AuditLog).where(AuditLog.action == "CHANGE_PASSWORD_FAILED")
+            select(AuditLog).where(AuditLog.action_done == "CHANGE_PASSWORD_FAILED")
         )
     assert user.must_change_password is True
     assert pwd_context.verify(TEMPORARY_PASSWORD, user.hashed_password)

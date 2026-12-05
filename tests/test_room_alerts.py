@@ -168,11 +168,11 @@ async def test_a_super_admin_inside_the_school_sees_every_room(client, school, t
 # --- push ----------------------------------------------------------------------------
 
 
-async def test_push_goes_to_the_rooms_teachers_plus_admins_and_counselors(school, two_alerts):
-    school_wide = {TOKENS["alpha_admin"], TOKENS["alpha_counselor"]}
-
-    assert two_alerts["pushed_a"] == school_wide | {TOKENS["alpha_staff"]}
-    assert two_alerts["pushed_b"] == school_wide | {TOKENS["room_b_teacher"]}
+async def test_a_medium_push_goes_only_to_the_rooms_adviser(school, two_alerts):
+    # MEDIUM: the room's teacher (adviser) only. HIGH adds counselors
+    # (tests/test_panel_revisions.py); admins are not pushed alerts.
+    assert two_alerts["pushed_a"] == {TOKENS["alpha_staff"]}
+    assert two_alerts["pushed_b"] == {TOKENS["room_b_teacher"]}
 
 
 async def test_a_room_a_teacher_is_never_pushed_a_room_b_alert(school, two_alerts):
@@ -224,8 +224,8 @@ async def test_assigning_rooms_is_listed_and_audited(client, school):
         events = (
             await session.scalars(
                 select(AuditLog)
-                .where(AuditLog.action == "ASSIGN_TEACHER_CLASSROOMS")
-                .where(AuditLog.target == "no-room-teacher@school.test")
+                .where(AuditLog.action_done == "ASSIGN_TEACHER_CLASSROOMS")
+                .where(AuditLog.affected_item_name == "no-room-teacher@school.test")
             )
         ).all()
     # The second call changed nothing, so it wrote no audit event.
@@ -234,6 +234,10 @@ async def test_assigning_rooms_is_listed_and_audited(client, school):
 
 async def test_removing_every_room_hides_the_teachers_alerts(client, school, two_alerts):
     teacher = school["alpha_staff"]
+    # A101 has a device, so it needs another adviser before its only one can leave.
+    await _assign(
+        client, school["alpha_admin"], school["unassigned_teacher"]["id"], [school["a101"]]
+    )
 
     response = await _assign(client, school["alpha_admin"], teacher["id"], [])
 

@@ -1,6 +1,7 @@
 """Per-school settings. School admins manage their own school; a super admin manages the
-school they entered (the dashboard sends it as ?school_id). Counselors and staff have no
-access. Every change is audit-logged against the school it changed."""
+school they entered (the dashboard sends it as ?school_id). Counselors may read the
+settings and change only the room risk thresholds; staff have no access. Every change is
+audit-logged against the school it changed."""
 
 from uuid import UUID
 
@@ -13,11 +14,12 @@ from app.database import get_db
 from app.models.school_settings import SchoolDisabledTerm, SchoolSettings, SchoolTerm
 from app.models.slur import SlurEntry
 from app.models.user import User
-from app.routers.auth import require_admin
+from app.routers.auth import require_admin, require_admin_or_counselor
 from app.schemas.alert import normalize_term
 from app.schemas.school_settings import (
     GlobalTermForSchool,
     GlobalTermToggle,
+    RiskThresholds,
     SchoolHours,
     SchoolSettingsOut,
     SchoolSettingsUpdate,
@@ -48,6 +50,9 @@ def settings_out(row: SchoolSettings) -> SchoolSettingsOut:
             timezone=row.timezone,
         ),
         sensitivity=row.sensitivity,
+        risk_thresholds=RiskThresholds(
+            watch=row.risk_watch_score, action_needed=row.risk_action_score
+        ),
         updated_at=row.updated_at,
     )
 
@@ -67,7 +72,7 @@ def _hours_snapshot(row: SchoolSettings) -> dict:
 async def read_school_settings(
     school_id: UUID | None = None,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_admin_or_counselor),
 ):
     target = await resolve_settings_school(db, current_user, school_id)
     row = await get_school_settings(db, target)
@@ -82,8 +87,14 @@ async def update_school_settings(
     body: SchoolSettingsUpdate,
     school_id: UUID | None = None,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_admin_or_counselor),
 ):
+    if current_user.role != "admin" and (
+        body.risk_thresholds is None or body.model_fields_set != {"risk_thresholds"}
+    ):
+        raise HTTPException(
+            status_code=403, detail="Counselors can only change the risk thresholds"
+        )
     target = await resolve_settings_school(db, current_user, school_id)
     row = await get_school_settings(db, target)
 
@@ -108,6 +119,14 @@ async def update_school_settings(
         previous["sensitivity"] = row.sensitivity
         updated["sensitivity"] = body.sensitivity
         row.sensitivity = body.sensitivity
+    if body.risk_thresholds is not None:
+        before = {"watch": row.risk_watch_score, "action_needed": row.risk_action_score}
+        after = body.risk_thresholds.model_dump()
+        if after != before:
+            previous["risk_thresholds"] = before
+            updated["risk_thresholds"] = after
+            row.risk_watch_score = after["watch"]
+            row.risk_action_score = after["action_needed"]
 
     if updated:
         row.updated_at = func.now()
@@ -120,7 +139,7 @@ async def update_school_settings(
             actor=current_user,
             resource_id=target,
             target="School settings",
-            description="Administrator updated school settings.",
+            description=f"{current_user.role.capitalize()} updated school settings.",
             metadata={
                 "changed_fields": sorted(updated),
                 "previous_values": previous,

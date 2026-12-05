@@ -31,6 +31,7 @@ from app.services.audit import (
     record_audit_event,
 )
 from app.schemas.school_settings import DeviceConfigOut
+from app.services.classroom_teachers import require_classroom_adviser
 from app.services.device_auth import authenticate_edge_device, hash_device_key
 from app.services.school_settings import (
     config_version,
@@ -92,6 +93,8 @@ async def _get_assignable_classroom(
     require_school_access(current_user, classroom.school_id)
     if not classroom.is_active or not classroom.school.is_active:
         raise HTTPException(status_code=409, detail="Classroom is inactive")
+    # Every device assignment comes through here: no device in a room without an adviser.
+    await require_classroom_adviser(db, classroom)
     return classroom
 
 

@@ -46,6 +46,11 @@ class AuditAction(str, Enum):
     MOVE_EDGE_DEVICE = "MOVE_EDGE_DEVICE"
     REMOVE_EDGE_DEVICE = "REMOVE_EDGE_DEVICE"
     RESET_EDGE_DEVICE = "RESET_EDGE_DEVICE"
+    ADD_WIFI_NETWORK = "ADD_WIFI_NETWORK"
+    UPDATE_WIFI_NETWORK = "UPDATE_WIFI_NETWORK"
+    REMOVE_WIFI_NETWORK = "REMOVE_WIFI_NETWORK"
+    CONNECT_WIFI_NETWORK = "CONNECT_WIFI_NETWORK"
+    SCAN_WIFI_NETWORKS = "SCAN_WIFI_NETWORKS"
     CREATE_CLASSROOM = "CREATE_CLASSROOM"
     UPDATE_CLASSROOM = "UPDATE_CLASSROOM"
     CREATE_SCHOOL = "CREATE_SCHOOL"
@@ -247,25 +252,25 @@ async def record_audit_event(
         else school_id
     )
     event = AuditLog(
-        occurred_at=_utc_datetime(occurred_at),
-        actor_user_id=actor.id if actor is not None else None,
-        actor_email=_sanitise_text(
+        done_at=_utc_datetime(occurred_at),
+        done_by_user_id=actor.id if actor is not None else None,
+        done_by_email=_sanitise_text(
             actor.email if actor is not None else actor_email,
             320,
         ),
-        actor_role=_sanitise_text(
+        done_by_role=_sanitise_text(
             actor.role if actor is not None else actor_role,
             50,
         ),
         school_id=resolved_school_id,
-        action=action_value,
-        resource=resource_value,
-        resource_id=_sanitise_text(resource_id, 100),
-        target=_sanitise_text(target, 500),
-        status=status_value,
-        description=_sanitise_text(description, 500),
+        action_done=action_value,
+        affected_item_type=resource_value,
+        affected_item_id=_sanitise_text(resource_id, 100),
+        affected_item_name=_sanitise_text(target, 500),
+        result=status_value,
+        details=_sanitise_text(description, 500),
         ip_address=extract_ip_address(request),
-        user_agent=_sanitise_text(
+        browser_or_app=_sanitise_text(
             request.headers.get("user-agent") if request is not None else None,
             512,
         ),
@@ -273,8 +278,8 @@ async def record_audit_event(
             getattr(request.state, "request_id", None) if request is not None else None,
             36,
         ),
-        metadata_json=sanitise_metadata(metadata),
-        created_at=datetime.now(timezone.utc),
+        extra_details=sanitise_metadata(metadata),
+        saved_at=datetime.now(timezone.utc),
     )
     db.add(event)
     await db.flush()

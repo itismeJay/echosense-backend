@@ -10,6 +10,7 @@ from pydantic import (
     AliasChoices,
     BaseModel,
     ConfigDict,
+    PrivateAttr,
     Field,
     field_validator,
     model_validator,
@@ -158,6 +159,12 @@ BoundedEvidenceString = Annotated[
 ]
 
 
+NEEDS_REVIEW_MARKER = "needs_review:true"
+ACTION_NEEDED_MARKER = "action_needed:true"
+ACTION_NEEDED_REASON_PREFIX = "action_needed_reason:"
+MAX_ACTION_NEEDED_REASON_LENGTH = 200
+
+
 class SeverityEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -299,6 +306,7 @@ class UnlistedTermResponse(BaseModel):
 
 class AlertCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    _action_needed_from_marker: bool = PrivateAttr(default=False)
 
     event_id: UUID
     schema_version: int = Field(ge=1, strict=True)
@@ -345,6 +353,14 @@ class AlertCreate(BaseModel):
     post_trigger_seconds: Optional[float] = Field(default=None, ge=0.0, le=3600.0)
     trigger_timestamp: Optional[datetime] = None
     test_mode: bool = False
+    # Possible but uncertain detection: stored for review on the dashboard, never pushed.
+    needs_review: bool = False
+    # Edge A8: needs prompt action (threat, self-harm, repeated HIGH). Pushed to the
+    # classroom's adviser and the school's counselors.
+    action_needed: bool = False
+    action_needed_reason: Optional[str] = Field(
+        default=None, max_length=MAX_ACTION_NEEDED_REASON_LENGTH
+    )
     confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     duration: Optional[float] = Field(default=None, ge=0.0, le=3600.0)
     location: Optional[str] = Field(default="Classroom", max_length=200)
@@ -450,6 +466,39 @@ class AlertCreate(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def accept_legacy_needs_review_marker(self):
+        # Older edges flag it only as "needs_review:true" in supporting_evidence.
+        if (
+            self.severity_evidence is not None
+            and NEEDS_REVIEW_MARKER in self.severity_evidence.supporting_evidence
+        ):
+            self.needs_review = True
+        return self
+
+    @model_validator(mode="after")
+    def accept_action_needed_marker(self):
+        # Edges without the top-level field flag it only in supporting_evidence.
+        if self.action_needed or self.severity_evidence is None:
+            return self
+        supporting = self.severity_evidence.supporting_evidence
+        if ACTION_NEEDED_MARKER not in supporting:
+            return self
+        self.action_needed = True
+        if self.action_needed_reason is None:
+            reason = next(
+                (
+                    item[len(ACTION_NEEDED_REASON_PREFIX) :].strip()
+                    for item in supporting
+                    if item.startswith(ACTION_NEEDED_REASON_PREFIX)
+                ),
+                "",
+            )
+            self.action_needed_reason = reason[:MAX_ACTION_NEEDED_REASON_LENGTH] or None
+        # Not part of the request as sent: kept out of the duplicate fingerprint.
+        self._action_needed_from_marker = True
+        return self
+
+    @model_validator(mode="after")
     def require_matching_severity_evidence_level(self):
         if self.severity_evidence is not None and self.severity_evidence.level != self.severity:
             raise ValueError("severity_evidence.level must match severity")
@@ -521,6 +570,14 @@ class AlertCreate(BaseModel):
         return self
 
 
+class AcknowledgedBy(BaseModel):
+    """Who marked the alert reviewed/resolved. Users have no display name; name is the email."""
+
+    id: int
+    name: str
+    role: str
+
+
 class AlertResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -566,6 +623,9 @@ class AlertResponse(BaseModel):
     post_trigger_seconds: Optional[float] = None
     trigger_timestamp: Optional[datetime] = None
     test_mode: bool = False
+    needs_review: bool = False
+    action_needed: bool = False
+    action_needed_reason: Optional[str] = None
     delivery_status: str = "stored"
     push_status: Optional[
         Literal["pending", "accepted", "partial", "rejected", "failed", "skipped"]
@@ -576,6 +636,10 @@ class AlertResponse(BaseModel):
     duration: Optional[float] = None
     location: Optional[str] = None
     status: str
+    review_outcome: Optional[str] = None
+    review_note: Optional[str] = None
+    acknowledged_by: Optional[AcknowledgedBy] = None
+    acknowledged_at: Optional[datetime] = None
     created_at: datetime
     transcribed_text: Optional[str] = None
     detected_words: Optional[List[str]] = None
@@ -609,8 +673,24 @@ class AlertResponse(BaseModel):
             data = {
                 field: getattr(value, field, None)
                 for field in cls.model_fields
-                if field not in {"severity_level", "review_notice", "unlisted_terms"}
+                if field
+                not in {
+                    "severity_level",
+                    "review_notice",
+                    "unlisted_terms",
+                    "acknowledged_by",
+                }
             }
+            acknowledger = getattr(value, "acknowledged_by_user", None)
+            data["acknowledged_by"] = (
+                {
+                    "id": acknowledger.id,
+                    "name": acknowledger.email,
+                    "role": "super_admin" if acknowledger.is_super_admin else acknowledger.role,
+                }
+                if acknowledger is not None
+                else None
+            )
             all_terms = list(data.get("matched_terms") or [])
             data["matched_terms"] = [
                 term for term in all_terms if getattr(term, "term_id", None) is not None
@@ -639,6 +719,23 @@ class TopWord(BaseModel):
     count: int
 
 
+class WordCount(BaseModel):
+    """How often one monitored word (spelling variants grouped) was detected."""
+
+    word: str
+    count: int
+    low: int
+    medium: int
+    high: int
+    variants: List[str]
+
+
+class TopWordsResponse(BaseModel):
+    total_alerts: int
+    total_detections: int
+    words: List[WordCount]
+
+
 class AlertAnalyticsResponse(BaseModel):
     total_alerts: int
     by_category: Dict[str, int]
@@ -664,11 +761,85 @@ class AlertSummaryResponse(BaseModel):
 
 
 AlertReviewStatus = Literal["active", "reviewed", "resolved"]
+AlertReviewOutcome = Literal["confirmed_bullying", "false_alert", "joking_banter", "misheard"]
+ALERT_REVIEW_OUTCOMES: tuple[str, ...] = (
+    "confirmed_bullying",
+    "false_alert",
+    "joking_banter",
+    "misheard",
+)
 
 
 class AlertReviewRequest(BaseModel):
-    """Staff mark an alert reviewed or resolved, or set it back to needing review."""
+    """Staff mark an alert reviewed or resolved, or set it back to needing review.
+
+    An outcome and note may only accompany reviewed/resolved; going back to active clears both.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     status: AlertReviewStatus
+    outcome: Optional[AlertReviewOutcome] = None
+    note: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("note")
+    @classmethod
+    def _blank_note_is_none(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @model_validator(mode="after")
+    def _outcome_needs_review(self):
+        if self.status == "active" and (self.outcome is not None or self.note is not None):
+            raise ValueError(
+                "outcome and note are only allowed when status is reviewed or resolved"
+            )
+        if self.note is not None and self.outcome is None:
+            raise ValueError("a note needs an outcome")
+        return self
+
+
+class RiskTrend(BaseModel):
+    previous_score: int
+    change: int
+    change_percent: Optional[float] = None
+    direction: Literal["up", "down", "same"]
+
+
+class RoomRiskItem(BaseModel):
+    classroom_id: UUID
+    classroom_name: str
+    school_id: UUID
+    low: int
+    medium: int
+    high: int
+    total: int
+    action_needed: int
+    acknowledged: int
+    open: int
+    score: int
+    level: Literal["normal", "watch", "action_needed"]
+    level_label: str
+    watch_threshold: float
+    action_threshold: float
+    trend: RiskTrend
+
+
+class RiskThresholdsOut(BaseModel):
+    watch: int
+    action_needed: int
+    per_days: int = 7
+
+
+class RoomRiskResponse(BaseModel):
+    from_: datetime = Field(serialization_alias="from")
+    to: datetime
+    previous_from: datetime
+    previous_to: datetime
+    period_days: float
+    timezone: str
+    weights: Dict[str, int]
+    thresholds: Optional[RiskThresholdsOut] = None
+    rooms: List[RoomRiskItem]

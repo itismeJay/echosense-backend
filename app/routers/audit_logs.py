@@ -2,7 +2,7 @@ import csv
 import io
 import math
 from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from datetime import datetime, timezone
 from typing import Annotated, Optional
 from uuid import UUID
 
@@ -22,7 +22,7 @@ from app.services.audit import (
     AuditStatus,
     record_audit_event,
 )
-from app.services.query_filters import escape_like
+from app.services.query_filters import escape_like, parse_date_bound
 from app.services.school_access import is_global_admin, resolve_school_scope
 
 router = APIRouter(prefix="/audit-logs", tags=["Audit Logs"])
@@ -31,69 +31,49 @@ DEFAULT_PAGE_SIZE = 25
 MAX_PAGE_SIZE = 100
 MAX_EXPORT_ROWS = 10_000
 
+# Plain-language CSV headers, in column order.
+CSV_HEADERS = [
+    "Date and time",
+    "Done by (email)",
+    "Role",
+    "Action",
+    "Affected item",
+    "Affected item ID",
+    "Affected item name",
+    "Result",
+    "Details",
+    "IP address",
+    "Browser or app",
+    "Request ID",
+]
+
 
 @dataclass(frozen=True)
 class AuditLogFilters:
     search: Optional[str]
-    actor_email: Optional[str]
-    actor_role: Optional[str]
-    action: Optional[str]
-    resource: Optional[str]
-    status: Optional[str]
+    done_by_email: Optional[str]
+    done_by_role: Optional[str]
+    action_done: Optional[str]
+    affected_item_type: Optional[str]
+    result: Optional[str]
     date_from: Optional[datetime]
     date_to: Optional[datetime]
     sort_order: str
 
 
-def _parse_date_bound(
-    value: Optional[str],
-    field_name: str,
-    *,
-    end_of_day: bool,
-) -> Optional[datetime]:
-    if value is None:
-        return None
-
-    raw = value.strip()
-    if not raw:
-        raise HTTPException(
-            status_code=422,
-            detail=f"{field_name} must be a valid ISO-8601 date or datetime",
-        )
-
-    try:
-        if "T" not in raw and " " not in raw:
-            parsed_date = date.fromisoformat(raw)
-            return datetime.combine(
-                parsed_date,
-                time.max if end_of_day else time.min,
-                tzinfo=timezone.utc,
-            )
-
-        parsed_datetime = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        if parsed_datetime.tzinfo is None:
-            parsed_datetime = parsed_datetime.replace(tzinfo=timezone.utc)
-        return parsed_datetime.astimezone(timezone.utc)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=f"{field_name} must be a valid ISO-8601 date or datetime",
-        ) from exc
-
-
 async def get_audit_log_filters(
     search: Annotated[Optional[str], Query(max_length=200)] = None,
-    actor_email: Annotated[Optional[str], Query(max_length=320)] = None,
-    actor_role: Annotated[Optional[str], Query(max_length=50)] = None,
-    action: Annotated[Optional[str], Query(max_length=100)] = None,
-    resource: Annotated[Optional[str], Query(max_length=100)] = None,
-    status: Annotated[Optional[AuditStatus], Query()] = None,
+    done_by_email: Annotated[Optional[str], Query(max_length=320)] = None,
+    done_by_role: Annotated[Optional[str], Query(max_length=50)] = None,
+    action_done: Annotated[Optional[str], Query(max_length=100)] = None,
+    affected_item_type: Annotated[Optional[str], Query(max_length=100)] = None,
+    result: Annotated[Optional[AuditStatus], Query()] = None,
     date_from: Annotated[Optional[str], Query()] = None,
     date_to: Annotated[Optional[str], Query()] = None,
     sort_order: Annotated[str, Query(pattern="^(asc|desc)$")] = "desc",
 ) -> AuditLogFilters:
-    parsed_from = _parse_date_bound(date_from, "date_from", end_of_day=False)
-    parsed_to = _parse_date_bound(date_to, "date_to", end_of_day=True)
+    parsed_from = parse_date_bound(date_from, "date_from", end_of_day=False)
+    parsed_to = parse_date_bound(date_to, "date_to", end_of_day=True)
     if parsed_from and parsed_to and parsed_from > parsed_to:
         raise HTTPException(
             status_code=422,
@@ -102,11 +82,11 @@ async def get_audit_log_filters(
 
     return AuditLogFilters(
         search=search.strip() if search else None,
-        actor_email=actor_email.strip() if actor_email else None,
-        actor_role=actor_role.strip() if actor_role else None,
-        action=action.strip() if action else None,
-        resource=resource.strip() if resource else None,
-        status=status.value if status else None,
+        done_by_email=done_by_email.strip() if done_by_email else None,
+        done_by_role=done_by_role.strip() if done_by_role else None,
+        action_done=action_done.strip() if action_done else None,
+        affected_item_type=affected_item_type.strip() if affected_item_type else None,
+        result=result.value if result else None,
         date_from=parsed_from,
         date_to=parsed_to,
         sort_order=sort_order,
@@ -129,43 +109,45 @@ def _conditions(
         term = f"%{escape_like(filters.search)}%"
         conditions.append(
             or_(
-                AuditLog.actor_email.ilike(term, escape="\\"),
-                AuditLog.action.ilike(term, escape="\\"),
-                AuditLog.resource.ilike(term, escape="\\"),
-                AuditLog.target.ilike(term, escape="\\"),
-                AuditLog.description.ilike(term, escape="\\"),
+                AuditLog.done_by_email.ilike(term, escape="\\"),
+                AuditLog.action_done.ilike(term, escape="\\"),
+                AuditLog.affected_item_type.ilike(term, escape="\\"),
+                AuditLog.affected_item_name.ilike(term, escape="\\"),
+                AuditLog.details.ilike(term, escape="\\"),
             )
         )
-    if filters.actor_email:
-        conditions.append(func.lower(AuditLog.actor_email) == filters.actor_email.lower())
-    if filters.actor_role:
-        conditions.append(func.lower(AuditLog.actor_role) == filters.actor_role.lower())
-    if filters.action:
-        conditions.append(func.upper(AuditLog.action) == filters.action.upper())
-    if filters.resource:
-        conditions.append(func.lower(AuditLog.resource) == filters.resource.lower())
-    if filters.status:
-        conditions.append(AuditLog.status == filters.status)
+    if filters.done_by_email:
+        conditions.append(func.lower(AuditLog.done_by_email) == filters.done_by_email.lower())
+    if filters.done_by_role:
+        conditions.append(func.lower(AuditLog.done_by_role) == filters.done_by_role.lower())
+    if filters.action_done:
+        conditions.append(func.upper(AuditLog.action_done) == filters.action_done.upper())
+    if filters.affected_item_type:
+        conditions.append(
+            func.lower(AuditLog.affected_item_type) == filters.affected_item_type.lower()
+        )
+    if filters.result:
+        conditions.append(AuditLog.result == filters.result)
     if filters.date_from:
-        conditions.append(AuditLog.occurred_at >= filters.date_from)
+        conditions.append(AuditLog.done_at >= filters.date_from)
     if filters.date_to:
-        conditions.append(AuditLog.occurred_at <= filters.date_to)
+        conditions.append(AuditLog.done_at <= filters.date_to)
     return conditions
 
 
 def _ordered_query(
     filters: AuditLogFilters, current_user: User | None = None, school_id: UUID | None = None
 ):
-    occurred_at = (
-        AuditLog.occurred_at.asc().nullslast()
+    done_at = (
+        AuditLog.done_at.asc().nullslast()
         if filters.sort_order == "asc"
-        else AuditLog.occurred_at.desc().nullslast()
+        else AuditLog.done_at.desc().nullslast()
     )
     identifier = AuditLog.id.asc() if filters.sort_order == "asc" else AuditLog.id.desc()
     return (
         select(AuditLog)
         .where(*_conditions(filters, current_user, school_id))
-        .order_by(occurred_at, identifier)
+        .order_by(done_at, identifier)
     )
 
 
@@ -254,36 +236,21 @@ async def export_audit_logs(
 
     output = io.StringIO(newline="")
     writer = csv.writer(output)
-    writer.writerow(
-        [
-            "occurred_at",
-            "actor_email",
-            "actor_role",
-            "action",
-            "resource",
-            "resource_id",
-            "target",
-            "status",
-            "description",
-            "ip_address",
-            "user_agent",
-            "request_id",
-        ]
-    )
+    writer.writerow(CSV_HEADERS)
     for record in records:
         writer.writerow(
             [
-                _utc_csv_value(record.occurred_at),
-                _csv_safe(record.actor_email),
-                _csv_safe(record.actor_role),
-                _csv_safe(record.action),
-                _csv_safe(record.resource),
-                _csv_safe(record.resource_id),
-                _csv_safe(record.target),
-                _csv_safe(record.status),
-                _csv_safe(record.description),
+                _utc_csv_value(record.done_at),
+                _csv_safe(record.done_by_email),
+                _csv_safe(record.done_by_role),
+                _csv_safe(record.action_done),
+                _csv_safe(record.affected_item_type),
+                _csv_safe(record.affected_item_id),
+                _csv_safe(record.affected_item_name),
+                _csv_safe(record.result),
+                _csv_safe(record.details),
                 _csv_safe(record.ip_address),
-                _csv_safe(record.user_agent),
+                _csv_safe(record.browser_or_app),
                 _csv_safe(record.request_id),
             ]
         )

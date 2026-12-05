@@ -21,6 +21,9 @@ DEFAULT_PUSH_LEVELS = ["HIGH", "MEDIUM"]
 DEFAULT_SCHOOL_DAYS = [1, 2, 3, 4, 5]
 DEFAULT_SCHOOL_TIMEZONE = "Asia/Manila"
 SENSITIVITY_LEVELS = ("normal", "strict")
+# Room risk score thresholds per 7 days (docs/room_risk.md).
+DEFAULT_RISK_WATCH_SCORE = 10
+DEFAULT_RISK_ACTION_SCORE = 25
 
 
 class SchoolSettings(Base):
@@ -39,6 +42,10 @@ class SchoolSettings(Base):
         CheckConstraint(
             "sensitivity IN ('normal', 'strict')",
             name="ck_school_settings_sensitivity",
+        ),
+        CheckConstraint(
+            "risk_watch_score >= 1 AND risk_action_score > risk_watch_score",
+            name="ck_school_settings_risk_thresholds",
         ),
     )
 
@@ -69,6 +76,18 @@ class SchoolSettings(Base):
         server_default=DEFAULT_SCHOOL_TIMEZONE,
     )
     sensitivity = Column(String(10), nullable=False, default="normal", server_default="normal")
+    risk_watch_score = Column(
+        Integer,
+        nullable=False,
+        default=DEFAULT_RISK_WATCH_SCORE,
+        server_default=str(DEFAULT_RISK_WATCH_SCORE),
+    )
+    risk_action_score = Column(
+        Integer,
+        nullable=False,
+        default=DEFAULT_RISK_ACTION_SCORE,
+        server_default=str(DEFAULT_RISK_ACTION_SCORE),
+    )
     updated_at = Column(
         DateTime(timezone=True),
         nullable=False,
