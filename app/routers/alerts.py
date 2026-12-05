@@ -34,7 +34,7 @@ from app.schemas.alert import (
 from app.notifications.push import send_expo_pushes
 from app.routers.auth import require_alert_reviewer
 from app.services.query_filters import parse_date_bound
-from app.services.word_counts import count_words, word_group_key  # noqa: F401
+from app.services.word_counts import alert_categories, count_words, word_group_key  # noqa: F401
 from app.services.room_risk import (
     SEVERITY_WEIGHTS,
     analytics_zone,
@@ -543,11 +543,7 @@ async def get_category_analytics(
         if alert.duration_gate:
             by_duration_gate[alert.duration_gate] = by_duration_gate.get(alert.duration_gate, 0) + 1
 
-        try:
-            cats = json.loads(alert.categories or "[]")
-        except (json.JSONDecodeError, TypeError):
-            cats = []
-        for cat in cats:
+        for cat in alert_categories(alert):
             by_category[cat] = by_category.get(cat, 0) + 1
 
         try:
@@ -584,11 +580,7 @@ def _period_stats(alerts: list) -> PeriodStats:
         if a.language:
             lang_counter[a.language] += 1
 
-        try:
-            cats = json.loads(a.categories or "[]")
-        except (json.JSONDecodeError, TypeError):
-            cats = []
-        cat_counter.update(cats)
+        cat_counter.update(alert_categories(a))
 
     most_common_category = cat_counter.most_common(1)[0][0] if cat_counter else None
     most_common_language = lang_counter.most_common(1)[0][0] if lang_counter else None

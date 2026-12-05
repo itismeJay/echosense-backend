@@ -85,12 +85,69 @@ def count_words(alerts) -> list[WordCount]:
     return words
 
 
+# Edge term categories (severity_evidence.term_categories keys) -> plain labels.
+CATEGORY_LABELS = {
+    "self_harm_directive": "self-harm",
+    "self_harm": "self-harm",
+    "threat_like_phrase": "threat",
+    "threat": "threat",
+    "severe_direct_harassment": "harassment",
+    "direct_harassment": "harassment",
+    "harassment": "harassment",
+    "vulgar_insult": "insult",
+    "insult": "insult",
+    "social_exclusion": "exclusion",
+    "slur_or_extortion": "slur",
+    "slur": "slur",
+    "extortion": "extortion",
+    "pressure_request": "pressure",
+    "low_risk_monitored_term": "profanity",
+    "profanity": "profanity",
+    "shaming": "shaming",
+}
+_CATEGORY_SUFFIXES = ("_phrase", "_term", "_directive")
+
+
+def category_label(raw: str) -> str:
+    """Plain label for a category key ("threat_like_phrase" -> "threat")."""
+    key = raw.strip().casefold().replace("-", "_").replace(" ", "_")
+    if key in CATEGORY_LABELS:
+        return CATEGORY_LABELS[key]
+    for suffix in _CATEGORY_SUFFIXES:
+        if key.endswith(suffix) and len(key) > len(suffix):
+            key = key[: -len(suffix)]
+            break
+    return key.replace("_", " ").strip()
+
+
+def alert_categories(alert) -> list[str]:
+    """Plain category labels of one alert, deduplicated: the stored categories plus
+    the term categories in its severity evidence."""
+    raw: list = []
+    try:
+        stored = json.loads(alert.categories or "[]")
+    except (json.JSONDecodeError, TypeError):
+        stored = []
+    if isinstance(stored, list):
+        raw.extend(stored)
+    evidence = getattr(alert, "severity_evidence", None)
+    if isinstance(evidence, dict):
+        term_categories = evidence.get("term_categories")
+        if isinstance(term_categories, dict):
+            raw.extend(term_categories)
+    labels: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        label = category_label(item)
+        if label and label not in labels:
+            labels.append(label)
+    return labels
+
+
 def count_categories(alerts) -> dict[str, int]:
+    """Alerts per plain category label, most frequent first."""
     counter: Counter = Counter()
     for alert in alerts:
-        try:
-            categories = json.loads(alert.categories or "[]")
-        except (json.JSONDecodeError, TypeError):
-            categories = []
-        counter.update(c for c in categories if isinstance(c, str))
-    return dict(counter.most_common())
+        counter.update(alert_categories(alert))
+    return dict(sorted(counter.items(), key=lambda item: (-item[1], item[0])))

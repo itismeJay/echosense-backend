@@ -331,3 +331,56 @@ async def test_today_summary_uses_manila_day(client, rooms):  # noqa: F811
     )
     assert response.json()["today"]["total"] == 1
     assert response.json()["today"]["high"] == 1
+
+
+def test_category_labels_from_severity_evidence():
+    from app.services.word_counts import alert_categories, category_label, count_categories
+
+    evidence = {
+        "level": "HIGH",
+        "reasons": ["term_category:direct_harassment"],
+        "term_categories": {
+            "direct_harassment": ["bogo ka"],
+            "severe_direct_harassment": ["patyon"],
+            "threat_like_phrase": ["patyon tika"],
+        },
+    }
+    a = Alert(categories=None, severity_evidence=evidence)
+    b = Alert(categories=json.dumps(["vulgar_insult", "shaming"]), severity_evidence=None)
+    assert alert_categories(a) == ["harassment", "threat"]
+    assert count_categories([a, b]) == {
+        "harassment": 1,
+        "insult": 1,
+        "shaming": 1,
+        "threat": 1,
+    }
+    assert category_label("self_harm_directive") == "self-harm"
+    assert category_label("slur_or_extortion") == "slur"
+    assert category_label("extortion") == "extortion"
+    assert category_label("low_risk_monitored_term") == "profanity"
+    assert category_label("name_calling_phrase") == "name calling"
+
+
+@pytest.mark.asyncio
+async def test_categories_from_evidence_in_summary_and_exports(client, rooms):  # noqa: F811
+    evidence = {
+        "level": "HIGH",
+        "reasons": ["term_category:threat_like_phrase"],
+        "term_categories": {"threat_like_phrase": ["patyon tika"], "direct_harassment": ["bogo"]},
+    }
+    await _add(_alert(rooms["alpha"], rooms["a101"], "HIGH", _at(4), severity_evidence=evidence))
+    headers = auth_headers(rooms["alpha_counselor"])
+    body = (await client.get(SUMMARY, params=NOV, headers=headers)).json()
+    assert body["categories"] == {"harassment": 1, "threat": 1}
+
+    pdf = await client.get(EXPORT, params={**NOV, "format": "pdf"}, headers=headers)
+    text = _pdf_text(pdf.content)
+    assert "No categories recorded" not in text
+    assert "threat" in text and "harassment" in text
+
+    xlsx = await client.get(EXPORT, params={**NOV, "format": "xlsx"}, headers=headers)
+    rows = {
+        r[0]: r[1]
+        for r in load_workbook(BytesIO(xlsx.content))["Summary"].iter_rows(values_only=True)
+    }
+    assert rows["Category: threat"] == 1 and rows["Category: harassment"] == 1
