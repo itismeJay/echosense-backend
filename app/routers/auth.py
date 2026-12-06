@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Header, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -11,12 +11,37 @@ from app.config import settings
 from app.database import get_db
 from app.models.user import User
 from app.models.school import School
+from app.models.user_token import ACTIVATION, PASSWORD_RESET
 from app.schemas.user import (
+    EMAIL_PATTERN,
+    PASSWORD_MAX_BYTES,
+    PASSWORD_MIN_LENGTH,
     ChangePasswordRequest,
+    ForgotPasswordRequest,
     LoginRequest,
+    MessageResponse,
     RegisterRequest,
+    ResetPasswordRequest,
     TokenResponse,
+    UserCreatedOut,
     UserOut,
+    VerifyEmailRequest,
+)
+from app.services import email as email_service
+from app.services.account_tokens import (
+    RESET_RATE_LIMIT,
+    TEMP_PASSWORD_TTL,
+    api_error,
+    consume_token,
+    generate_strong_temporary_password,
+    issue_token,
+    recent_reset_requests,
+    revoke_tokens,
+)
+from app.services.notification_service import (
+    NotificationType,
+    admin_ids_for_school,
+    notify,
 )
 from app.services.audit import (
     AuditAction,
@@ -37,6 +62,19 @@ ALERT_REVIEWER_ROLES = frozenset({"admin", "staff", "counselor"})
 REPORT_VIEWER_ROLES = frozenset({"admin", "counselor"})
 PASSWORD_CHANGE_REQUIRED = "password_change_required"
 SCHOOL_INACTIVE = "school_inactive"
+FORGOT_PASSWORD_MESSAGE = (
+    "If an account exists for that email, a password reset link has been sent."
+)
+
+
+class AccountAuditAction:
+    """Activity-log action names for the email flows (stored as plain strings)."""
+
+    TEMP_PASSWORD_ISSUED = "TEMP_PASSWORD_ISSUED"
+    WELCOME_EMAIL_RESENT = "WELCOME_EMAIL_RESENT"
+    EMAIL_VERIFIED = "EMAIL_VERIFIED"
+    FORGOT_PASSWORD_REQUESTED = "FORGOT_PASSWORD_REQUESTED"
+    PASSWORD_RESET = "PASSWORD_RESET"
 
 
 def belongs_to_inactive_school(user: User) -> bool:
@@ -119,7 +157,7 @@ async def create_user_account(
     db: AsyncSession,
     current_user: User,
     scope_school_id: UUID | None = None,
-) -> UserOut:
+) -> UserCreatedOut:
     existing = await db.execute(
         select(User.id).where(func.lower(User.email) == body.email).limit(1)
     )
@@ -130,13 +168,17 @@ async def create_user_account(
         body, current_user, db, scope_school_id
     )
 
+    # The server picks the temporary password and emails it; any password sent is ignored.
+    temporary_password = generate_strong_temporary_password()
     user = User(
         email=body.email,
-        hashed_password=pwd_context.hash(body.password),
+        hashed_password=pwd_context.hash(temporary_password),
         role=body.role,
         school_id=school_id,
         is_super_admin=is_super_admin,
         must_change_password=True,
+        email_verified=False,
+        temp_password_expires_at=datetime.now(timezone.utc) + TEMP_PASSWORD_TTL,
     )
     db.add(user)
     try:
@@ -157,9 +199,47 @@ async def create_user_account(
         metadata={"role": user.role, "is_super_admin": user.is_super_admin},
         school_id=user.school_id,
     )
+    raw_token = await issue_token(db, user, ACTIVATION)
+    await record_audit_event(
+        db,
+        request,
+        AccountAuditAction.TEMP_PASSWORD_ISSUED,
+        AuditResource.USER,
+        AuditStatus.SUCCESS,
+        actor=current_user,
+        resource_id=user.id,
+        target=user.email,
+        description="A temporary password and activation link were issued (72 h / 24 h).",
+        metadata={"reason": "account_created"},
+        school_id=user.school_id,
+    )
     await db.commit()
     await db.refresh(user)
-    return UserOut.model_validate(user)
+    result = await send_welcome_email(db, user, temporary_password, raw_token)
+    await notify(
+        [uid for uid in await admin_ids_for_school(db, user.school_id) if uid != current_user.id],
+        NotificationType.USER_CREATED,
+        "New user created",
+        f"{current_user.email} created {user.email} ({user.role}).",
+        link="/users",
+    )
+    return UserCreatedOut(
+        **UserOut.model_validate(user).model_dump(), welcome_email_status=result.status
+    )
+
+
+async def send_welcome_email(db: AsyncSession, user: User, temporary_password: str, raw_token: str):
+    school = await db.get(School, user.school_id) if user.school_id is not None else None
+    school_name = school.name if school is not None else None
+    return await email_service.send_email(
+        user.email,
+        email_service.welcome_activation(user.email, temporary_password, raw_token, school_name),
+        template="welcome_activation",
+    )
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 def create_token(user: User) -> str:
@@ -167,6 +247,7 @@ def create_token(user: User) -> str:
         "sub": str(user.id),
         "email": user.email,
         "role": user.role,
+        "iat": int(datetime.now(timezone.utc).timestamp()),
         "exp": datetime.now(timezone.utc) + timedelta(hours=TOKEN_EXPIRE_HOURS),
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=ALGORITHM)
@@ -195,6 +276,12 @@ async def get_authenticated_user(
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=401, detail="Invalid token")
+    # A password reset ends every session that started before it.
+    if user.password_changed_at is not None:
+        issued_at = payload.get("iat")
+        changed = int(_aware(user.password_changed_at).timestamp())
+        if not isinstance(issued_at, int) or issued_at < changed:
+            raise HTTPException(status_code=401, detail="Invalid token")
     # Also revokes tokens issued before the school was deactivated.
     if belongs_to_inactive_school(user):
         raise HTTPException(status_code=403, detail=SCHOOL_INACTIVE)
@@ -342,6 +429,25 @@ async def login(
         await db.commit()
         raise HTTPException(status_code=403, detail=SCHOOL_INACTIVE)
 
+    if not user.email_verified:
+        await _login_refused(db, request, user, "EMAIL_NOT_VERIFIED")
+        raise api_error(
+            403,
+            "EMAIL_NOT_VERIFIED",
+            "Activate your account with the link in your welcome email first.",
+        )
+    if (
+        user.must_change_password
+        and user.temp_password_expires_at is not None
+        and _aware(user.temp_password_expires_at) <= datetime.now(timezone.utc)
+    ):
+        await _login_refused(db, request, user, "TEMP_PASSWORD_EXPIRED")
+        raise api_error(
+            403,
+            "TEMP_PASSWORD_EXPIRED",
+            "Your temporary password has expired. Ask your administrator to resend it.",
+        )
+
     login_rate_limiter.record_success(body.email, client_ip)
     access_token = create_token(user)
     await record_audit_event(
@@ -359,6 +465,20 @@ async def login(
         must_change_password=user.must_change_password,
         user=UserOut.model_validate(user),
     )
+
+
+async def _login_refused(db: AsyncSession, request: Request, user: User, reason: str) -> None:
+    await record_audit_event(
+        db,
+        request,
+        AuditAction.LOGIN_FAILED,
+        AuditResource.AUTHENTICATION,
+        AuditStatus.FAILURE,
+        actor=user,
+        description="Login refused until the account is activated or its password renewed.",
+        metadata={"reason": reason},
+    )
+    await db.commit()
 
 
 @router.get("/me", response_model=UserOut)
@@ -390,6 +510,7 @@ async def change_password(
     was_temporary = current_user.must_change_password
     current_user.hashed_password = pwd_context.hash(body.new_password)
     current_user.must_change_password = False
+    current_user.temp_password_expires_at = None
     await record_audit_event(
         db,
         request,
@@ -403,10 +524,134 @@ async def change_password(
     )
     await db.commit()
     await db.refresh(current_user)
+    await announce_password_changed(current_user, "You changed your password.")
     return UserOut.model_validate(current_user)
 
 
-@router.post("/register", response_model=UserOut, status_code=201)
+async def announce_password_changed(user: User, body: str) -> None:
+    """Security email + in-app notification to the account owner."""
+
+    await email_service.send_email(
+        user.email,
+        email_service.password_changed(user.email, datetime.now(timezone.utc)),
+        template="password_changed",
+    )
+    await notify([user.id], NotificationType.PASSWORD_CHANGED, "Password changed", body)
+
+
+@router.post("/verify-email", response_model=MessageResponse)
+async def verify_email(
+    request: Request,
+    body: VerifyEmailRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await consume_token(db, body.token, ACTIVATION)
+    user.email_verified = True
+    await record_audit_event(
+        db,
+        request,
+        AccountAuditAction.EMAIL_VERIFIED,
+        AuditResource.AUTHENTICATION,
+        AuditStatus.SUCCESS,
+        actor=user,
+        resource_id=user.id,
+        description="User activated their account from the welcome email.",
+    )
+    await db.commit()
+    return MessageResponse(
+        message="Your account is active. Sign in with the temporary password from your email."
+    )
+
+
+async def _send_reset_email(email: str, raw_token: str) -> None:
+    await email_service.send_email(
+        email, email_service.password_reset(email, raw_token), template="password_reset"
+    )
+
+
+@router.post("/forgot-password", response_model=MessageResponse)
+async def forgot_password(
+    request: Request,
+    body: ForgotPasswordRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    """Always the same answer, whether or not the account exists."""
+
+    email = body.email.lower()
+    user = await find_user_by_email(db, email) if EMAIL_PATTERN.fullmatch(email) else None
+    if user is not None and not belongs_to_inactive_school(user):
+        limited = await recent_reset_requests(db, user.id) >= RESET_RATE_LIMIT
+        raw_token = None if limited else await issue_token(db, user, PASSWORD_RESET)
+        await record_audit_event(
+            db,
+            request,
+            AccountAuditAction.FORGOT_PASSWORD_REQUESTED,
+            AuditResource.AUTHENTICATION,
+            AuditStatus.FAILURE if limited else AuditStatus.SUCCESS,
+            actor=user,
+            resource_id=user.id,
+            description=(
+                "Password reset request ignored: too many in 15 minutes."
+                if limited
+                else "User requested a password reset link."
+            ),
+            metadata={"rate_limited": limited},
+        )
+        await db.commit()
+        if raw_token is not None:
+            # Sent after the response, so timing does not reveal whether the account exists.
+            background_tasks.add_task(_send_reset_email, user.email, raw_token)
+    return MessageResponse(message=FORGOT_PASSWORD_MESSAGE)
+
+
+def check_password_strength(password: str) -> None:
+    if (
+        len(password) < PASSWORD_MIN_LENGTH
+        or len(password.encode("utf-8")) > PASSWORD_MAX_BYTES
+        or not any(char.isalpha() for char in password)
+        or not any(char.isdigit() for char in password)
+    ):
+        raise api_error(
+            400,
+            "WEAK_PASSWORD",
+            f"Use at least {PASSWORD_MIN_LENGTH} characters with a letter and a number.",
+        )
+
+
+@router.post("/reset-password", response_model=MessageResponse)
+async def reset_password(
+    request: Request,
+    body: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    check_password_strength(body.new_password)
+    user = await consume_token(db, body.token, PASSWORD_RESET)
+    now = datetime.now(timezone.utc)
+    user.hashed_password = pwd_context.hash(body.new_password)
+    user.must_change_password = False
+    user.temp_password_expires_at = None
+    # The link proved the person controls the mailbox.
+    user.email_verified = True
+    # Ends every session that started before the reset.
+    user.password_changed_at = now
+    await revoke_tokens(db, user.id, PASSWORD_RESET)
+    await record_audit_event(
+        db,
+        request,
+        AccountAuditAction.PASSWORD_RESET,
+        AuditResource.AUTHENTICATION,
+        AuditStatus.SUCCESS,
+        actor=user,
+        resource_id=user.id,
+        description="User reset their password from an emailed link.",
+    )
+    await db.commit()
+    await announce_password_changed(user, "Your password was reset from an emailed link.")
+    return MessageResponse(message="Your password was reset. Sign in with your new password.")
+
+
+@router.post("/register", response_model=UserCreatedOut, status_code=201)
 async def register(
     request: Request,
     body: RegisterRequest,

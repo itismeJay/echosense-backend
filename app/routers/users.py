@@ -15,14 +15,27 @@ from app.schemas.user import (
     PushTokenRequest,
     RegisterRequest,
     TeacherClassroomsUpdate,
+    UserCreatedOut,
     UserOut,
 )
+from datetime import datetime, timezone
+
+from app.models.user_token import ACTIVATION
 from app.routers.auth import (
+    AccountAuditAction,
     create_user_account,
     get_current_user,
     pwd_context,
     require_admin,
+    send_welcome_email,
 )
+from app.services.account_tokens import (
+    TEMP_PASSWORD_TTL,
+    api_error,
+    generate_strong_temporary_password,
+    issue_token,
+)
+from app.services.notification_service import NotificationType, notify
 from app.services.classroom_teachers import (
     classroom_ids_by_user,
     require_advisers_remain,
@@ -50,6 +63,7 @@ from app.services.audit import (
 from app.services.school_access import is_global_admin, resolve_school_scope
 
 router = APIRouter(prefix="/users", tags=["Users"])
+admin_router = APIRouter(prefix="/admin", tags=["Users"])
 
 
 def _mask_email(email: str | None) -> str | None:
@@ -121,8 +135,8 @@ async def save_push_token(
     return {"message": "Push token saved"}
 
 
-@router.post("", response_model=UserOut, status_code=201, include_in_schema=False)
-@router.post("/", response_model=UserOut, status_code=201)
+@router.post("", response_model=UserCreatedOut, status_code=201, include_in_schema=False)
+@router.post("/", response_model=UserCreatedOut, status_code=201)
 async def create_user(
     request: Request,
     body: RegisterRequest,
@@ -204,6 +218,15 @@ async def set_user_classrooms(
             school_id=user.school_id,
         )
     await db.commit()
+    if added or removed:
+        await notify(
+            [user.id],
+            NotificationType.CLASSROOMS_CHANGED,
+            "Your classrooms changed",
+            f"An administrator updated your classrooms ({len(added)} added, "
+            f"{len(removed)} removed). You now get alerts for your new rooms.",
+            link="/alerts",
+        )
     rooms = await classroom_ids_by_user(db, [user.id])
     return _user_out(user, rooms.get(user.id))
 
@@ -243,6 +266,12 @@ async def reset_user_password(
     )
     await db.commit()
     await db.refresh(user)
+    await notify(
+        [user.id],
+        NotificationType.PASSWORD_RESET,
+        "Password reset by an administrator",
+        "An administrator gave you a temporary password. Choose a new one at sign-in.",
+    )
     rooms = await classroom_ids_by_user(db, [user.id])
     return PasswordResetResponse(
         user=_user_out(user, rooms.get(user.id)), temporary_password=temporary_password
@@ -397,3 +426,55 @@ async def delete_user(
         school_id=user.school_id,
     )
     await db.commit()
+
+
+@admin_router.post("/users/{user_id}/resend-welcome", response_model=UserCreatedOut)
+async def resend_welcome(
+    request: Request,
+    user_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """New temporary password (72 h) and activation link (24 h); earlier ones stop working."""
+
+    user = await _managed_user(db, current_user, user_id)
+    if user.email_verified and not user.must_change_password:
+        raise api_error(409, "ALREADY_ACTIVE", "This account is already active.")
+    temporary_password = generate_strong_temporary_password()
+    user.hashed_password = pwd_context.hash(temporary_password)
+    user.must_change_password = True
+    user.temp_password_expires_at = datetime.now(timezone.utc) + TEMP_PASSWORD_TTL
+    raw_token = await issue_token(db, user, ACTIVATION)
+    await record_audit_event(
+        db,
+        request,
+        AccountAuditAction.WELCOME_EMAIL_RESENT,
+        AuditResource.USER,
+        AuditStatus.SUCCESS,
+        actor=current_user,
+        resource_id=user.id,
+        target=user.email,
+        description="Administrator resent the welcome email with a new temporary password.",
+        metadata={"role": user.role},
+        school_id=user.school_id,
+    )
+    await record_audit_event(
+        db,
+        request,
+        AccountAuditAction.TEMP_PASSWORD_ISSUED,
+        AuditResource.USER,
+        AuditStatus.SUCCESS,
+        actor=current_user,
+        resource_id=user.id,
+        target=user.email,
+        description="A temporary password and activation link were issued (72 h / 24 h).",
+        metadata={"reason": "welcome_resent"},
+        school_id=user.school_id,
+    )
+    await db.commit()
+    await db.refresh(user)
+    result = await send_welcome_email(db, user, temporary_password, raw_token)
+    rooms = await classroom_ids_by_user(db, [user.id])
+    return UserCreatedOut(
+        **_user_out(user, rooms.get(user.id)).model_dump(), welcome_email_status=result.status
+    )

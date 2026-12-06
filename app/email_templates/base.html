@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>{{ subject }}</title>
+<style>
+  @media only screen and (max-width: 600px) {
+    .container { width: 100% !important; }
+    .px { padding-left: 20px !important; padding-right: 20px !important; }
+    .button a { display: block !important; }
+  }
+</style>
+</head>
+<body style="margin:0;padding:0;background-color:#f7f8f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#161a16;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">{{ preheader }}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f7f8f7;">
+  <tr>
+    <td align="center" style="padding:32px 12px;">
+      <table role="presentation" class="container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:560px;background-color:#ffffff;border:1px solid #e4e7e4;border-radius:12px;">
+        <tr>
+          <td class="px" style="padding:28px 40px 8px 40px;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td style="vertical-align:middle;"><img src="{{ logo_url }}" width="36" height="36" alt="EchoSense" style="display:block;border:0;border-radius:8px;"></td>
+                <td style="vertical-align:middle;padding-left:10px;font-size:20px;font-weight:700;color:#161a16;">EchoSense</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td class="px" style="padding:16px 40px 8px 40px;">
+            <h1 style="margin:0 0 16px 0;font-size:22px;line-height:30px;font-weight:700;color:#161a16;">{{ heading }}</h1>
+            <p style="margin:0 0 16px 0;font-size:16px;line-height:24px;">Hi {{ name }},</p>
+            {% block content %}{% endblock %}
+          </td>
+        </tr>
+        {% if button_url %}
+        <tr>
+          <td class="px button" align="left" style="padding:8px 40px 8px 40px;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td align="center" bgcolor="#3ecf8e" style="border-radius:8px;">
+                  <a href="{{ button_url }}" target="_blank" style="display:inline-block;padding:14px 28px;font-size:16px;font-weight:700;color:#0b2a1c;text-decoration:none;border-radius:8px;">{{ button_label }}</a>
+                </td>
+              </tr>
+            </table>
+            <p style="margin:16px 0 0 0;font-size:13px;line-height:20px;color:#5e665e;">If the button does not work, copy this link into your browser:<br><a href="{{ button_url }}" style="color:#1a7f52;word-break:break-all;">{{ button_url }}</a></p>
+          </td>
+        </tr>
+        {% endif %}
+        <tr>
+          <td class="px" style="padding:16px 40px 28px 40px;">
+            {% if expiry_note %}<p style="margin:0 0 12px 0;font-size:14px;line-height:21px;color:#5e665e;">{{ expiry_note }}</p>{% endif %}
+            <p style="margin:0;font-size:14px;line-height:21px;color:#5e665e;">{{ ignore_note }}</p>
+          </td>
+        </tr>
+        <tr>
+          <td class="px" style="padding:16px 40px;border-top:1px solid #e4e7e4;font-size:12px;line-height:18px;color:#5e665e;" align="center">
+            EchoSense &middot; DNSC<br>Classroom safety alerts for teachers and counselors.
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>
