@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -51,5 +51,13 @@ class User(Base):
     notify_high = Column(
         Boolean, nullable=False, default=_role_default("notify_high"), server_default="true"
     )
+
+    # Migration 0029. Accounts an administrator creates start unverified until the
+    # activation link is used; every older account was marked verified.
+    email_verified = Column(Boolean, nullable=False, default=True, server_default="true")
+    # When the emailed temporary password stops working (cleared on change-password).
+    temp_password_expires_at = Column(DateTime(timezone=True), nullable=True)
+    # Set by a password reset; access tokens issued before it are refused.
+    password_changed_at = Column(DateTime(timezone=True), nullable=True)
 
     school = relationship("School", back_populates="users", lazy="joined")
