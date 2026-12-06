@@ -157,7 +157,11 @@ async def test_user_create_delete_are_atomic_and_actor_snapshot_survives(
     assert deleted.status_code == 204
 
     events = await _audit_events()
-    assert [event.action_done for event in events] == ["CREATE_USER", "DELETE_USER"]
+    assert [event.action_done for event in events] == [
+        "CREATE_USER",
+        "TEMP_PASSWORD_ISSUED",
+        "DELETE_USER",
+    ]
     assert all(event.done_by_user_id == identities["admin"]["id"] for event in events)
     assert all(event.done_by_email == identities["admin"]["email"] for event in events)
     assert events[0].affected_item_id == user_id

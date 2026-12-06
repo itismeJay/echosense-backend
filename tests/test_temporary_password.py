@@ -5,7 +5,7 @@ from app.database import AsyncSessionLocal, engine
 from app.models.audit_log import AuditLog
 from app.models.user import User
 from app.routers.auth import pwd_context
-from tests.conftest import auth_headers
+from tests.conftest import activate_account, auth_headers
 
 TEMPORARY_PASSWORD = "temporary-pass-1"
 NEW_PASSWORD = "my-own-password-2"
@@ -18,6 +18,8 @@ async def _admin_created_user(client, org_identities) -> dict:
         headers=auth_headers(org_identities["admin_a"]),
     )
     assert created.status_code == 201
+    # The server emails its own temporary password; tests set a known one instead.
+    await activate_account("new.teacher@org.test", TEMPORARY_PASSWORD)
     login = await client.post(
         "/auth/login", json={"email": "new.teacher@org.test", "password": TEMPORARY_PASSWORD}
     )
