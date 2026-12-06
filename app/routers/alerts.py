@@ -44,6 +44,13 @@ from app.services.room_risk import (
     school_thresholds,
 )
 from app.services.notification_recipients import resolve_notification_recipients
+from app.services.notification_service import (
+    NotificationType,
+    alert_level,
+    alert_place,
+    alert_recipient_ids,
+    notify,
+)
 from app.services.device_auth import authenticate_edge_device
 from app.services.audit import (
     AuditAction,
@@ -442,6 +449,10 @@ async def create_alert(
         await db.commit()
         return hydrate_alert(new_alert)
 
+    # In-app (always, separate from phone push): HIGH/action_needed → advisers +
+    # counselors, MEDIUM → advisers, LOW → nobody.
+    await notify_new_alert(db, new_alert)
+
     # Who: the room's adviser(s) (B1) plus the school's counselors and admins, at every
     # level; each one's own notify_high (HIGH/action_needed) / medium / low decides.
     escalate = new_alert.action_needed or new_alert.severity.upper() == "HIGH"
@@ -507,6 +518,30 @@ async def create_alert(
         await db.commit()
 
     return hydrate_alert(new_alert)
+
+
+async def notify_new_alert(db: AsyncSession, alert: Alert) -> None:
+    try:
+        recipients = await alert_recipient_ids(
+            db,
+            school_id=alert.school_id,
+            classroom_id=alert.classroom_id,
+            severity=alert.severity,
+            action_needed=bool(alert.action_needed),
+            needs_review=bool(alert.needs_review),
+        )
+    except Exception as exc:  # never break alert ingest
+        logger.warning("[NOTIFY] recipients failed reason=%s", type(exc).__name__)
+        return
+    level = alert_level(alert)
+    await notify(
+        recipients,
+        NotificationType.ALERT_NEW,
+        f"{'Action needed' if alert.action_needed else level.title()} alert in {alert_place(alert)}",
+        "A possible bullying incident was detected. Review it on the dashboard.",
+        link=f"/alerts/{alert.id}",
+        alert_id=alert.id,
+    )
 
 
 def _analytics_query(current_user, school_id: UUID | None, classroom_id: UUID | None):
@@ -830,6 +865,24 @@ async def review_alert(
             school_id=alert.school_id,
         )
         await db.commit()
+        if body.status != "active" and (previous != body.status or newly_acknowledged):
+            recipients = await alert_recipient_ids(
+                db,
+                school_id=alert.school_id,
+                classroom_id=alert.classroom_id,
+                severity=alert.severity,
+                action_needed=bool(alert.action_needed),
+                needs_review=bool(alert.needs_review),
+            )
+            verb = "acknowledged" if newly_acknowledged else body.status
+            await notify(
+                [uid for uid in recipients if uid != current_user.id],
+                NotificationType.ALERT_REVIEWED,
+                f"Alert in {alert_place(alert)} {verb}",
+                f"{current_user.email} marked it {body.status}.",
+                link=f"/alerts/{alert.id}",
+                alert_id=alert.id,
+            )
     result = await db.execute(
         select(Alert)
         .where(Alert.id == alert_id)
