@@ -22,6 +22,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import AsyncSessionLocal
+from app.models.alert import Alert
 from app.models.classroom_teacher import ClassroomTeacher
 from app.models.notification import Notification
 from app.models.user import User
@@ -51,6 +52,8 @@ def serialize_notification(row: Notification) -> dict:
         "body": row.body,
         "link": row.link,
         "alert_id": row.alert_id,
+        "severity": row.severity,
+        "action_needed": row.action_needed,
         "is_read": row.is_read,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "read_at": row.read_at.isoformat() if row.read_at else None,
@@ -129,6 +132,12 @@ async def notify(
         return []
     try:
         async with AsyncSessionLocal() as db:
+            severity, action_needed = None, None
+            if alert_id is not None:
+                alert = await db.get(Alert, alert_id)
+                if alert is not None:
+                    severity = (alert.severity or "").lower() or None
+                    action_needed = bool(alert.action_needed)
             rows = [
                 Notification(
                     user_id=user_id,
@@ -137,6 +146,8 @@ async def notify(
                     body=(body or "")[:1000],
                     link=link,
                     alert_id=alert_id,
+                    severity=severity,
+                    action_needed=action_needed,
                 )
                 for user_id in recipients
             ]

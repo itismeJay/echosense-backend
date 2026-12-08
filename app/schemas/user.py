@@ -45,6 +45,7 @@ class UserOut(BaseModel):
     school_id: UUID | None = None
     is_super_admin: bool = False
     must_change_password: bool = False
+    email_verified: bool = True
     # Teachers only: the classrooms whose alerts they see and are pushed. Filled in by
     # the People list and the assignment endpoint; other responses leave it empty.
     classroom_ids: list[UUID] = Field(default_factory=list)

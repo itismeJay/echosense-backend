@@ -628,3 +628,85 @@ async def test_notification_routes_work_during_forced_change(client, identities,
         await session.commit()
     response = await client.get(path, headers=auth_headers(identities["staff"]))
     assert response.status_code == 200
+
+
+# ── Follow-up: email_verified on users, severity on notifications ───────────────
+
+
+async def test_user_responses_include_email_verified(client, identities, sent_emails):
+    admin = identities["admin"]
+    me = await client.get("/auth/me", headers=auth_headers(admin))
+    assert me.json()["email_verified"] is True
+    created = await _create(client, identities, sent_emails)
+    listed = await client.get("/users/", headers=auth_headers(admin))
+    by_id = {int(user["id"]): user for user in listed.json()}
+    assert by_id[created["id"]]["email_verified"] is False
+    assert by_id[admin["id"]]["email_verified"] is True
+    reset = await client.post(f"/users/{created['id']}/reset-password", headers=auth_headers(admin))
+    assert reset.status_code == 200, reset.text
+    assert reset.json()["user"]["email_verified"] is False
+    assigned = await client.put(
+        f"/users/{created['id']}/classrooms",
+        json={"classroom_ids": []},
+        headers=auth_headers(admin),
+    )
+    assert assigned.status_code == 200, assigned.text
+    assert assigned.json()["email_verified"] is False
+
+
+async def test_new_user_response_reports_unverified(client, identities, sent_emails):
+    response = await client.post(
+        "/users/",
+        json={
+            "email": "second.new@school.test",
+            "role": "staff",
+            "school_id": str(identities["admin"]["school_id"]),
+        },
+        headers=auth_headers(identities["admin"]),
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["email_verified"] is False
+
+
+@pytest.mark.parametrize(
+    ("posted", "expected"), [("medium", ("medium", False)), ("high", ("high", False))]
+)
+async def test_alert_notifications_carry_severity(client, identities, posted, expected):
+    staff = identities["staff"]
+    alert_id = await _post_alert(client, posted)
+    rows = await _rows(staff["id"])
+    assert [(row.severity, row.action_needed) for row in rows] == [expected]
+    listed = await client.get("/notifications", headers=auth_headers(staff))
+    item = listed.json()["items"][0]
+    assert item["alert_id"] == alert_id
+    assert (item["severity"], item["action_needed"]) == expected
+
+
+async def test_notification_severity_reflects_action_needed(client, identities):
+    staff = identities["staff"]
+    alert_id = await _post_alert(client, "medium")
+    async with AsyncSessionLocal() as session:
+        await session.execute(update(Alert).where(Alert.id == alert_id).values(action_needed=True))
+        await session.execute(Notification.__table__.delete())
+        await session.commit()
+    await notify([staff["id"]], "alert_new", "Alert", alert_id=alert_id)
+    (row,) = await _rows(staff["id"])
+    assert (row.severity, row.action_needed) == ("medium", True)
+
+
+async def test_non_alert_notifications_have_null_severity(client, identities):
+    staff = identities["staff"]
+    await notify([staff["id"]], "test", "Plain")
+    item = (await client.get("/notifications", headers=auth_headers(staff))).json()["items"][0]
+    assert item["severity"] is None and item["action_needed"] is None
+
+
+async def test_stream_notification_event_carries_severity(client, identities):
+    staff = identities["staff"]
+    tab = (await notifications_router.notification_stream(f"Bearer {staff['token']}")).body_iterator
+    assert "unread_count" in await _next_chunk(tab)
+    await _post_alert(client, "high")
+    event = await _next_chunk(tab)
+    assert event.startswith("event: notification\n")
+    assert '"severity":"high"' in event and '"action_needed":false' in event
+    await tab.aclose()
