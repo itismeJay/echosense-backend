@@ -242,6 +242,8 @@ class Alert(Base):
         nullable=True,
     )
     acknowledged_at = Column(DateTime(timezone=True), nullable=True)
+    # Migration 0029: when the one unacknowledged-alert reminder went out.
+    reminder_sent_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     # Rich evidence from the edge device (all nullable for backward compat)

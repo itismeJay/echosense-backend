@@ -43,6 +43,17 @@ class Settings(BaseSettings):
     # Fernet key that encrypts dashboard-managed Wi-Fi passwords at rest. Without it,
     # saving a Wi-Fi password answers 503 (open networks still work).
     ECHOSENSE_WIFI_SECRET_KEY: str | None = None
+    # Transactional email through Brevo's HTTP API. Without BREVO_API_KEY every email is
+    # skipped (logged without content) and the request still succeeds.
+    BREVO_API_KEY: str | None = None
+    EMAIL_FROM: str | None = None
+    EMAIL_FROM_NAME: str = "EchoSense"
+    # Base URL of the dashboard, used for activation/reset links and the email logo.
+    FRONTEND_URL: str = "http://localhost:3000"
+    # Unacknowledged HIGH/action_needed reminder job (APScheduler, Asia/Manila).
+    SCHEDULER_ENABLED: bool = True
+    ALERT_REMINDER_INTERVAL_MINUTES: int = 10
+    ALERT_REMINDER_THRESHOLD_MINUTES: int = 30
     SQL_ECHO: bool = False
     TESTING: bool = False
 

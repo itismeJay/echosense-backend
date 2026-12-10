@@ -1,0 +1,15 @@
+EchoSense
+
+Hi {{ name }},
+
+An administrator created an EchoSense account for you{% if school_name %} at {{ school_name }}{% endif %}.
+
+1. Activate your account: {{ button_url }}
+2. Sign in with your email and this temporary password: {{ temporary_password }}
+3. Choose your own password when asked.
+
+{{ expiry_note }}
+{{ ignore_note }}
+
+--
+EchoSense · DNSC

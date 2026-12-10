@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 
 from app.database import AsyncSessionLocal
 from app.models.user import User
-from tests.conftest import auth_headers
+from tests.conftest import activate_account, auth_headers
 
 CREATE_PATHS = ["/users/", "/auth/register"]
 VALID_PASSWORD = "temporary-pass-1"
@@ -27,6 +27,7 @@ async def _create_in_school(client, identity, path, scope_school_id, **body):
 
 
 async def _login(client, email):
+    await activate_account(email, VALID_PASSWORD)
     response = await client.post("/auth/login", json={"email": email, "password": VALID_PASSWORD})
     assert response.status_code == 200
     return {"token": response.json()["access_token"]}

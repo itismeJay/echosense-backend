@@ -45,6 +45,7 @@ class UserOut(BaseModel):
     school_id: UUID | None = None
     is_super_admin: bool = False
     must_change_password: bool = False
+    email_verified: bool = True
     # Teachers only: the classrooms whose alerts they see and are pushed. Filled in by
     # the People list and the assignment endpoint; other responses leave it empty.
     classroom_ids: list[UUID] = Field(default_factory=list)
@@ -88,7 +89,8 @@ class PasswordResetResponse(BaseModel):
 
 class RegisterRequest(BaseModel):
     email: str = Field(max_length=254)
-    password: str
+    # Ignored: the server generates a temporary password and emails it (migration 0029).
+    password: str | None = None
     role: Literal["admin", "staff", "counselor"] = "staff"
     school_id: UUID | None = None
     # Strict: only a JSON true creates a super admin, never "true", 1 or "on".
@@ -102,11 +104,6 @@ class RegisterRequest(BaseModel):
             raise ValueError("email must be a valid email address")
         return normalized
 
-    @field_validator("password")
-    @classmethod
-    def validate_password(cls, value: str) -> str:
-        return validate_new_password(value)
-
     @model_validator(mode="after")
     def validate_super_admin_role(self):
         if self.is_super_admin and self.role != "admin":
@@ -114,6 +111,35 @@ class RegisterRequest(BaseModel):
         if self.is_super_admin and self.school_id is not None:
             raise ValueError("a super admin cannot belong to a school")
         return self
+
+
+class UserCreatedOut(UserOut):
+    """A new account; the temporary password is only ever emailed, never returned."""
+
+    welcome_email_status: Literal["sent", "skipped", "failed"]
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(max_length=200)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def strip_email(cls, value: str) -> str:
+        return value.strip()
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(max_length=200)
+    # Checked in the endpoint so a weak one answers 400 WEAK_PASSWORD, not 422.
+    new_password: str = Field(max_length=1000)
+
+
+class MessageResponse(BaseModel):
+    message: str
 
 
 class TokenResponse(BaseModel):

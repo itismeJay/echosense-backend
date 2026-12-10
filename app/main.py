@@ -1,3 +1,5 @@
+import logging
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -7,7 +9,7 @@ from sqlalchemy import text
 from app.routers import alerts, logs, auth, me, users
 from app.routers import classrooms, device_claims, devices, schools
 from app.routers import dictionary, system_settings, audit_logs, reports
-from app.routers import school_settings, system_logs, device_wifi
+from app.routers import school_settings, system_logs, device_wifi, notifications
 from app.config import (
     CORS_ALLOWED_HEADERS,
     CORS_ALLOWED_METHODS,
@@ -15,6 +17,7 @@ from app.config import (
     settings,
 )
 from app.database import engine, Base
+from app.services.alert_reminders import build_scheduler
 
 # Imported so Base.metadata.create_all picks them up at startup
 import app.models.slur  # noqa: F401
@@ -99,7 +102,42 @@ SELECT 0.55, 2.0, 'offline',
 WHERE NOT EXISTS (SELECT 1 FROM system_settings)
 """
 
+
+async def run_legacy_startup_maintenance():
+    if not settings.RUN_LEGACY_STARTUP_MAINTENANCE:
+        return
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+        for statement in (
+            USER_COLUMN_MIGRATIONS + ALERT_COLUMN_MIGRATIONS + SYSTEM_SETTINGS_COLUMN_MIGRATIONS
+        ):
+            await conn.execute(text(statement))
+        await conn.execute(text(SLUR_SEED))
+        await conn.execute(text(SYSTEM_SETTINGS_SEED))
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Our own INFO logs (email message ids, reminders) next to uvicorn's.
+    logging.getLogger("app").setLevel(logging.INFO)
+    if not logging.getLogger("app").handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s %(message)s"))
+        logging.getLogger("app").addHandler(handler)
+    await run_legacy_startup_maintenance()
+    scheduler = None
+    if settings.SCHEDULER_ENABLED and not settings.TESTING:
+        scheduler = build_scheduler()
+        scheduler.start()
+    try:
+        yield
+    finally:
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title=settings.APP_NAME,
     description=(
         "Edge-based classroom acoustic risk alerting system. "
@@ -129,6 +167,8 @@ async def add_request_id(request: Request, call_next):
 
 app.include_router(auth.router)
 app.include_router(users.router)
+app.include_router(users.admin_router)
+app.include_router(notifications.router)
 app.include_router(me.router)
 app.include_router(alerts.router)
 app.include_router(logs.router)
@@ -171,20 +211,6 @@ def required_ingest_header_openapi():
 
 
 app.openapi = required_ingest_header_openapi
-
-
-@app.on_event("startup")
-async def startup():
-    if not settings.RUN_LEGACY_STARTUP_MAINTENANCE:
-        return
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-        for statement in (
-            USER_COLUMN_MIGRATIONS + ALERT_COLUMN_MIGRATIONS + SYSTEM_SETTINGS_COLUMN_MIGRATIONS
-        ):
-            await conn.execute(text(statement))
-        await conn.execute(text(SLUR_SEED))
-        await conn.execute(text(SYSTEM_SETTINGS_SEED))
 
 
 @app.get("/")

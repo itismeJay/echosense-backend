@@ -149,12 +149,18 @@ async def test_invalid_email_is_rejected(client, org_identities, path, email):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", CREATE_PATHS)
 @pytest.mark.parametrize("password", ["", "short", "1234567", "é" * 37])
-async def test_weak_or_overlong_password_is_rejected(client, org_identities, path, password):
+async def test_any_sent_password_is_ignored(client, org_identities, path, password):
+    # The server generates and emails the temporary password (final checklist B2).
     response = await _create(
         client, org_identities["admin_a"], path, email="pw@new.test", password=password
     )
 
-    assert response.status_code == 422
+    assert response.status_code == 201
+    assert "temporary_password" not in response.json()
+    async with AsyncSessionLocal() as session:
+        stored = await session.scalar(select(User).where(User.email == "pw@new.test"))
+    assert not pwd_context.verify(password, stored.hashed_password)
+    assert stored.must_change_password is True and stored.email_verified is False
 
 
 @pytest.mark.asyncio

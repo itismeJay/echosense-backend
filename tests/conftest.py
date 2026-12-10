@@ -118,6 +118,22 @@ def prevent_external_notifications(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def sent_emails(monkeypatch):
+    """Emails are never sent from tests; each call is recorded here instead."""
+
+    from app.services.email import EmailResult
+
+    outbox = []
+
+    async def fake_send(to_email, message, *, template):
+        outbox.append({"to": to_email, "template": template, "message": message})
+        return EmailResult("sent", 201, f"<test-{len(outbox)}@brevo.test>")
+
+    monkeypatch.setattr("app.services.email.send_email", fake_send)
+    return outbox
+
+
+@pytest.fixture(autouse=True)
 def reset_login_rate_limiter():
     login_rate_limiter.reset()
     claim_rate_limiter.reset()
@@ -258,6 +274,16 @@ async def edge_device_identity():
                 "X-EchoSense-Device-Key": TEST_DEVICE_KEY,
             },
         }
+
+
+async def activate_account(email: str, password: str) -> None:
+    """Stand-in for the emailed activation: verify the email and set a known password."""
+
+    async with AsyncSessionLocal() as session:
+        user = await session.scalar(select(User).where(User.email == email))
+        user.email_verified = True
+        user.hashed_password = pwd_context.hash(password)
+        await session.commit()
 
 
 def auth_headers(identity: dict) -> dict[str, str]:
