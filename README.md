@@ -20,7 +20,7 @@ through the web dashboard, mobile push and email.
 | [echosense-edge](https://github.com/itismeJay/echosense-edge) | Classroom edge box (Raspberry Pi): audio capture, speech-to-text, term matching, event upload |
 | [echosense-backend](https://github.com/itismeJay/echosense-backend) | This repo: REST API, database schema, notifications, scheduler |
 | [echosense-frontend](https://github.com/itismeJay/echosense-frontend) | Web dashboard and landing page |
-| [echosense-mobile](https://github.com/itismeJay/echosense-mobile) | Mobile app (Expo push notifications) |
+| [echosense-mobile](https://github.com/itismeJay/echosense-mobile) | React Native/Expo app for teachers, counselors and admins: alerts, real-time notifications, reports, account flows |
 
 ## Architecture
 
@@ -114,7 +114,7 @@ pydantic-settings · python-jose (JWT) · passlib/bcrypt · APScheduler · httpx
 ```bash
 python3.11 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt     # requirements.txt for runtime only
-cp .env.example .env    # fill in values; delete lines you leave empty (defaults apply)
+cp .env.example .env    # fill in DATABASE_URL, SECRET_KEY and any secrets you need
 .venv/bin/alembic upgrade head
 .venv/bin/uvicorn app.main:app --reload
 ```
