@@ -355,7 +355,7 @@ async def test_sorting_pagination_search_and_field_filters(client, identities):
         ("search=term%20alpha", "ADD_MONITORED_TERM"),
         ("search=%25", "UPDATE_SETTINGS"),
         ("done_by_email=admin%40school.test", None),
-        ("done_by_role=admin", None),
+        ("done_by_role=super_admin", None),
         ("action_done=LOGIN", "LOGIN"),
         ("affected_item_type=Security", "PERMISSION_DENIED"),
         ("result=FAILURE", "PERMISSION_DENIED"),
