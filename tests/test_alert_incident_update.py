@@ -238,3 +238,38 @@ async def test_update_answers_before_background_work(client, monkeypatch):
     assert background.pending_count() >= 1
     release.set()
     await background.drain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header", ["Update-Id", "X-EchoSense-Update-Id", "Idempotency-Key"])
+async def test_each_update_id_header_is_accepted_and_deduplicated(client, header):
+    event_id = await _create(client)
+
+    first = await client.post(
+        f"/alerts/{event_id}/update", json=_body(occurrence_count=2), headers={header: "h-1"}
+    )
+    retry = await client.post(
+        f"/alerts/{event_id}/update", json=_body(occurrence_count=8), headers={header: "h-1"}
+    )
+
+    assert first.status_code == retry.status_code == 200
+    assert retry.json()["occurrence_count"] == 2
+    async with AsyncSessionLocal() as db:
+        stored = (await db.execute(select(AlertUpdateRecord.update_id))).scalars().all()
+    assert stored == ["h-1"]
+
+
+@pytest.mark.asyncio
+async def test_first_present_update_id_header_wins(client):
+    event_id = await _create(client)
+
+    response = await client.post(
+        f"/alerts/{event_id}/update",
+        json=_body(),
+        headers={"X-EchoSense-Update-Id": "second", "Idempotency-Key": "third"},
+    )
+
+    assert response.status_code == 200
+    async with AsyncSessionLocal() as db:
+        stored = (await db.execute(select(AlertUpdateRecord.update_id))).scalars().all()
+    assert stored == ["second"]

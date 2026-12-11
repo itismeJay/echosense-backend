@@ -78,8 +78,8 @@ needs a super-admin `/reset` before reuse) and `/reset` (new codes, key revoked)
 Wrong codes are throttled per device, user and IP (`DEVICE_CLAIM_*` settings).
 Key auth (`authenticate_edge_device`) accepts only `claim_state='active'` devices.
 
-**Incident updates** (migration 0031): `POST /alerts/{event_id}/update` (device auth, `Update-Id`
-header required) updates an alert from the same device only (404 otherwise): merges
+**Incident updates** (migration 0031): `POST /alerts/{event_id}/update` (device auth; update id from the first of
+`Update-Id`, `X-EchoSense-Update-Id`, `Idempotency-Key`, required) updates an alert from the same device only (404 otherwise): merges
 `added_terms`/`added_evidence`, sets `occurrence_count`, raises `severity` only when higher,
 sets `update_reason`/`updated_at`. A repeated `Update-Id` (table `alert_updates`) changes nothing.
 After the commit, in the background: activity log `UPDATE_ALERT`, SSE `alert.updated` (full alert

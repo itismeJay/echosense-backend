@@ -71,7 +71,8 @@ Edge box ──(device key)──► EchoSense API (FastAPI, Render) ──► N
 
 **Alerts** (`/alerts`)
 - Event ingest from authenticated edge devices with severity, evidence and matched terms.
-- Incident updates (`POST /alerts/{event_id}/update`, `Update-Id` header): the same device adds
+- Incident updates (`POST /alerts/{event_id}/update`; update id in `Update-Id`,
+  `X-EchoSense-Update-Id` or `Idempotency-Key`): the same device adds
   terms/evidence, sets the occurrence count and can raise (never lower) severity; live
   `alert.updated` event, push only when severity rises.
 - Review workflow (`active` → reviewed outcomes, `needs_review`, `action_needed`), acknowledgement

@@ -619,7 +619,9 @@ async def update_alert_incident(
     body: AlertIncidentUpdate,
     db: AsyncSession = Depends(get_db),
     edge_device: EdgeDevice = Depends(authenticate_edge_device),
-    update_id: str | None = Header(default=None, alias="Update-Id"),
+    update_id_header: str | None = Header(default=None, alias="Update-Id"),
+    echosense_update_id: str | None = Header(default=None, alias="X-EchoSense-Update-Id"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     """Add to an incident this device already reported. Never lowers severity.
 
@@ -627,9 +629,20 @@ async def update_alert_incident(
     push (only when severity went up) run in the background.
     """
 
-    update_id = (update_id or "").strip()
+    # First header present wins: Update-Id, X-EchoSense-Update-Id, Idempotency-Key.
+    update_id = next(
+        (
+            value.strip()
+            for value in (update_id_header, echosense_update_id, idempotency_key)
+            if value is not None and value.strip()
+        ),
+        "",
+    )
     if not update_id or len(update_id) > 100:
-        raise HTTPException(status_code=422, detail="Update-Id header is required")
+        raise HTTPException(
+            status_code=422,
+            detail="Update-Id (or X-EchoSense-Update-Id / Idempotency-Key) header is required",
+        )
 
     result = await db.execute(
         select(Alert)
