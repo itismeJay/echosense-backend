@@ -1,7 +1,11 @@
+from collections import OrderedDict
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import logging
 
 from fastapi import Depends, Header, HTTPException
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
@@ -33,6 +37,39 @@ def verify_device_key(device_key: str, api_key_hash: str) -> bool:
         return False
 
 
+# bcrypt costs ~0.2 s of CPU (seconds on a shared free-tier CPU). Every edge call
+# (alert, heartbeat, config) used to run it on the event loop, freezing the whole
+# server. Verification now runs in the thread pool, and a key that verified against a
+# given stored hash is remembered in this process, so repeat calls skip bcrypt.
+# Rotating, revoking or resetting a key changes the stored hash, which misses the cache.
+_VERIFIED_CACHE_SIZE = 1024
+_verified_keys: "OrderedDict[tuple[str, str], bytes]" = OrderedDict()
+
+
+def _key_digest(device_key: str) -> bytes:
+    return hashlib.sha256(device_key.encode("utf-8")).digest()
+
+
+def clear_verified_key_cache() -> None:
+    _verified_keys.clear()
+
+
+async def verify_device_key_async(device_key: str, api_key_hash: str) -> bool:
+    cache_key = (api_key_hash, "")
+    digest = _key_digest(device_key)
+    cached = _verified_keys.get(cache_key)
+    if cached is not None and hmac.compare_digest(cached, digest):
+        _verified_keys.move_to_end(cache_key)
+        return True
+    ok = await run_in_threadpool(verify_device_key, device_key, api_key_hash)
+    if ok:
+        _verified_keys[cache_key] = digest
+        _verified_keys.move_to_end(cache_key)
+        while len(_verified_keys) > _VERIFIED_CACHE_SIZE:
+            _verified_keys.popitem(last=False)
+    return ok
+
+
 async def authenticate_edge_device(
     device_code: str | None = Header(default=None, alias=DEVICE_ID_HEADER),
     device_key: str | None = Header(default=None, alias=DEVICE_KEY_HEADER),
@@ -54,15 +91,15 @@ async def authenticate_edge_device(
     )
     device = result.scalar_one_or_none()
     if device is None:
-        verify_device_key(device_key, _DUMMY_DEVICE_KEY_HASH)
+        await run_in_threadpool(verify_device_key, device_key, _DUMMY_DEVICE_KEY_HASH)
         raise _credential_error()
     if device.api_key_hash is None or device.claim_state != "active":
         # Unclaimed, waiting or removed boxes have no key; same answer as a wrong key.
-        verify_device_key(device_key, _DUMMY_DEVICE_KEY_HASH)
+        await run_in_threadpool(verify_device_key, device_key, _DUMMY_DEVICE_KEY_HASH)
         raise _credential_error()
     if not device.is_active:
         raise _credential_error(status_code=403)
-    if not verify_device_key(device_key, device.api_key_hash):
+    if not await verify_device_key_async(device_key, device.api_key_hash):
         raise _credential_error()
     if device.school is not None and not device.school.is_active:
         raise HTTPException(status_code=403, detail=SCHOOL_INACTIVE)

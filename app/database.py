@@ -8,7 +8,14 @@ DATABASE_URL = settings.DATABASE_URL.replace("postgresql://", "postgresql+asyncp
     "?sslmode=require&channel_binding=require", ""
 )
 
-engine_options = {"echo": settings.SQL_ECHO}
+engine_options = {
+    "echo": settings.SQL_ECHO,
+    # Neon suspends idle computes and drops their connections; without a pre-ping the
+    # first query after a quiet spell hangs on a dead pooled connection.
+    "pool_pre_ping": True,
+    "pool_recycle": 240,
+    "connect_args": {"timeout": 10},
+}
 if settings.TESTING:
     engine_options["poolclass"] = NullPool
 

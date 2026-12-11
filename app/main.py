@@ -1,3 +1,4 @@
+from fastapi.responses import JSONResponse
 import logging
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -220,4 +221,22 @@ def root():
 
 @app.get("/health")
 def health():
+    return {"status": "ok"}
+
+
+@app.get("/health/db")
+async def health_db():
+    """Runs SELECT 1 (keeps Neon awake when pinged on a schedule)."""
+
+    from sqlalchemy import text
+
+    from app.database import engine
+
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+    except Exception as exc:
+        return JSONResponse(
+            status_code=503, content={"status": "error", "reason": type(exc).__name__}
+        )
     return {"status": "ok"}

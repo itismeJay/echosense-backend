@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import json
 import logging
@@ -12,7 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from app.database import get_db
+from app.database import AsyncSessionLocal, get_db
 from app.models.alert import Alert, AlertMatchedTerm
 from app.models.edge_device import EdgeDevice
 from app.models.school_settings import SchoolTerm
@@ -51,6 +50,7 @@ from app.services.notification_service import (
     alert_recipient_ids,
     notify,
 )
+from app.services.background import spawn
 from app.services.device_auth import authenticate_edge_device
 from app.services.audit import (
     AuditAction,
@@ -343,6 +343,31 @@ async def create_alert(
             edge_device.device_code,
             unlisted_count,
         )
+    push_decision = None
+    if not alert.needs_review:
+        # School hours/levels decide push at ingest (one settings read), so the response
+        # still reports a skipped push. On error, the background delivery decides instead.
+        try:
+            push_decision = decide_push(
+                await get_school_settings(db, classroom.school_id),
+                # action_needed is pushed like HIGH whatever its level.
+                "HIGH" if alert.action_needed else alert.severity.value,
+                alert.event_start_timestamp
+                or alert.trigger_timestamp
+                or datetime.now(timezone.utc),
+            )
+        except Exception as exc:
+            logger.warning("[ALERT_INGEST] push decision deferred reason=%s", type(exc).__name__)
+    if alert.needs_review:
+        # Possible but uncertain: saved for review on the dashboard, never pushed.
+        push_status, push_last_error, outside_hours = "skipped", NEEDS_REVIEW, None
+    elif push_decision is not None and not push_decision.send:
+        # Stored and visible on the dashboard, but nobody's phone is woken for it.
+        push_status = "skipped"
+        push_last_error = push_decision.reason
+        outside_hours = push_decision.outside_school_hours
+    else:
+        push_status, push_last_error, outside_hours = "pending", None, None
     duration = alert.duration
     if duration is None:
         duration = (alert.event_end_timestamp - alert.event_start_timestamp).total_seconds()
@@ -393,7 +418,9 @@ async def create_alert(
         action_needed_reason=alert.action_needed_reason if alert.action_needed else None,
         delivery_status="stored",
         request_fingerprint=request_fingerprint,
-        push_status="pending",
+        push_status=push_status,
+        push_last_error=push_last_error,
+        outside_school_hours=bool(outside_hours),
         confidence=legacy_confidence_value(alert),
         duration=duration,
         location=classroom.name,
@@ -442,16 +469,60 @@ async def create_alert(
     )
     new_alert = result.scalar_one()
 
-    if new_alert.needs_review:
-        # Possible but uncertain: saved for review on the dashboard, never pushed.
-        new_alert.push_status = "skipped"
-        new_alert.push_last_error = NEEDS_REVIEW
-        await db.commit()
-        return hydrate_alert(new_alert)
+    if not new_alert.needs_review:
+        # In-app fan-out (and its live SSE events), push decision and Expo submission run
+        # after the response: the edge must never wait on them. Push status is still
+        # recorded on the alert row by the background task.
+        spawn(deliver_new_alert(new_alert.id), name=f"alert-delivery-{new_alert.id}")
 
+    return hydrate_alert(new_alert)
+
+
+async def deliver_new_alert(alert_id: int) -> None:
+    """Background delivery for a stored alert, with its own DB session. Never raises."""
+
+    try:
+        async with AsyncSessionLocal() as db:
+            result = await db.execute(
+                select(Alert).where(Alert.id == alert_id).options(*alert_load_options())
+            )
+            new_alert = result.scalar_one_or_none()
+            if new_alert is None:
+                return
+            await _deliver_new_alert(db, new_alert)
+    except Exception as exc:
+        logger.error(
+            "[ALERT_DELIVERY] alert_id=%s failed reason=%s",
+            alert_id,
+            type(exc).__name__,
+            exc_info=exc,
+        )
+        await _mark_delivery_failed(alert_id)
+
+
+async def _mark_delivery_failed(alert_id: int) -> None:
+    try:
+        async with AsyncSessionLocal() as db:
+            alert = await db.get(Alert, alert_id)
+            if alert is not None and alert.push_status == "pending":
+                alert.push_status = "failed"
+                alert.push_last_error = "delivery_error"
+                await db.commit()
+    except Exception as exc:
+        logger.error(
+            "[ALERT_DELIVERY] alert_id=%s status not recorded reason=%s",
+            alert_id,
+            type(exc).__name__,
+        )
+
+
+async def _deliver_new_alert(db: AsyncSession, new_alert: Alert) -> None:
     # In-app (always, separate from phone push): HIGH/action_needed → advisers +
     # counselors, MEDIUM → advisers, LOW → nobody.
     await notify_new_alert(db, new_alert)
+    if new_alert.push_status != "pending":
+        # Push already decided at ingest (outside school hours).
+        return
 
     # Who: the room's adviser(s) (B1) plus the school's counselors and admins, at every
     # level; each one's own notify_high (HIGH/action_needed) / medium / low decides.
@@ -478,7 +549,7 @@ async def create_alert(
         new_alert.push_last_error = decision.reason
         new_alert.outside_school_hours = decision.outside_school_hours
         await db.commit()
-        return hydrate_alert(new_alert)
+        return
 
     recipients = await resolve_notification_recipients(
         db,
@@ -500,24 +571,20 @@ async def create_alert(
             new_alert.severity,
         )
     if not recipients.controlled_test_mode or recipients.failure_reason is None:
-        asyncio.create_task(
-            send_expo_pushes(
-                list(recipients.tokens),
-                new_alert.id,
-                new_alert.severity,
-                new_alert.location,
-                event_id=new_alert.event_id,
-                trigger_type=new_alert.trigger_type,
-                is_test=new_alert.test_mode,
-                record_status=True,
-            )
+        await send_expo_pushes(
+            list(recipients.tokens),
+            new_alert.id,
+            new_alert.severity,
+            new_alert.location,
+            event_id=new_alert.event_id,
+            trigger_type=new_alert.trigger_type,
+            is_test=new_alert.test_mode,
+            record_status=True,
         )
     else:
         new_alert.push_status = "skipped"
         new_alert.push_last_error = recipients.failure_reason
         await db.commit()
-
-    return hydrate_alert(new_alert)
 
 
 async def notify_new_alert(db: AsyncSession, alert: Alert) -> None:
