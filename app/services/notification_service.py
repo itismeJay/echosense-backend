@@ -200,6 +200,30 @@ async def alert_recipient_ids(
     return list((await db.execute(query)).scalars().all())
 
 
+async def alert_viewer_ids(
+    db: AsyncSession, *, school_id: UUID | None, classroom_id: UUID | None
+) -> list[int]:
+    """Everyone who may see the alert: the room's teachers, the school's admins and
+    counselors, and the super admins (same scope as GET /alerts)."""
+
+    who = [User.is_super_admin.is_(True)]
+    if school_id is not None:
+        school_wide = and_(User.school_id == school_id, User.role.in_(("admin", "counselor")))
+        who.append(school_wide)
+        if classroom_id is not None:
+            advisers = select(ClassroomTeacher.user_id).where(
+                ClassroomTeacher.classroom_id == classroom_id
+            )
+            who.append(
+                and_(
+                    User.school_id == school_id,
+                    User.role.in_(ROOM_SCOPED_ROLES),
+                    User.id.in_(advisers),
+                )
+            )
+    return list((await db.execute(select(User.id).where(or_(*who)))).scalars().all())
+
+
 async def admin_ids_for_school(db: AsyncSession, school_id: UUID | None) -> list[int]:
     """The school's admins plus the super admins."""
 

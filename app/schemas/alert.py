@@ -662,6 +662,9 @@ class AlertResponse(BaseModel):
     soft_hits: Optional[List[str]] = None
     duration_gate: Optional[str] = None
     required_duration: Optional[float] = None
+    occurrence_count: Optional[int] = None
+    update_reason: Optional[str] = None
+    updated_at: Optional[datetime] = None
     review_notice: str = REVIEW_NOTICE
 
     @model_validator(mode="before")
@@ -712,6 +715,43 @@ class AlertResponse(BaseModel):
 
 class AlertUpdate(BaseModel):
     status: Optional[str] = None
+
+
+class AlertIncidentUpdate(BaseModel):
+    """POST /alerts/{event_id}/update: the same device reporting more of one incident."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    added_terms: List[MatchedTermCreate] = Field(
+        default_factory=list, max_length=MAX_EVIDENCE_ITEMS
+    )
+    added_evidence: List[Dict[str, Any]] = Field(
+        default_factory=list, max_length=MAX_EVIDENCE_ITEMS
+    )
+    occurrence_count: int = Field(ge=1, le=100_000)
+    severity: Optional[SeverityLevel] = None
+    reason: Optional[str] = Field(default=None, max_length=200)
+    observed_at: datetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_recursive_private_content(cls, value):
+        if isinstance(value, dict):
+            validate_structured_evidence(value, field_name="alert update")
+        return value
+
+    @field_validator("severity", mode="before")
+    @classmethod
+    def normalize_severity(cls, value):
+        return None if value is None else SeverityLevel.normalize(value)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def clean_reason(cls, value):
+        if value is None:
+            return None
+        text = " ".join(str(value).split())
+        return text or None
 
 
 class TopWord(BaseModel):

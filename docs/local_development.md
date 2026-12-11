@@ -7,7 +7,7 @@ Raspberry Pi on the same trusted LAN can reach it.
 | Environment | Backend | Database |
 | --- | --- | --- |
 | Local | `http://<MAC-LAN-IP>:8000` | Docker PostgreSQL `echosense_dev` on `127.0.0.1:55432` |
-| Production | `https://echosense-backend-75h3.onrender.com` | Neon PostgreSQL |
+| Production | `https://echosense-backend-1.onrender.com` (Render, Singapore) | Neon PostgreSQL (`ap-southeast-1`, Singapore) |
 
 Application source does not change when switching. Local commands load `.env.local`; Render
 continues to supply its own production environment. Never copy production database credentials,

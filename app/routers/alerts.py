@@ -12,12 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from app.database import AsyncSessionLocal, get_db
-from app.models.alert import Alert, AlertMatchedTerm
+from app.models.alert import Alert, AlertMatchedTerm, AlertUpdateRecord
 from app.models.edge_device import EdgeDevice
 from app.models.school_settings import SchoolTerm
 from app.models.slur import SlurEntry
 from app.schemas.alert import (
     AlertCreate,
+    AlertIncidentUpdate,
     AlertResponse,
     AlertReviewRequest,
     AlertReviewStatus,
@@ -48,6 +49,8 @@ from app.services.notification_service import (
     alert_level,
     alert_place,
     alert_recipient_ids,
+    alert_viewer_ids,
+    hub,
     notify,
 )
 from app.services.background import spawn
@@ -523,6 +526,11 @@ async def _deliver_new_alert(db: AsyncSession, new_alert: Alert) -> None:
     if new_alert.push_status != "pending":
         # Push already decided at ingest (outside school hours).
         return
+    await _push_alert(db, new_alert)
+
+
+async def _push_alert(db: AsyncSession, new_alert: Alert) -> None:
+    """Decide and submit the phone push for an alert whose push_status is pending."""
 
     # Who: the room's adviser(s) (B1) plus the school's counselors and admins, at every
     # level; each one's own notify_high (HIGH/action_needed) / medium / low decides.
@@ -585,6 +593,244 @@ async def _deliver_new_alert(db: AsyncSession, new_alert: Alert) -> None:
         new_alert.push_status = "skipped"
         new_alert.push_last_error = recipients.failure_reason
         await db.commit()
+
+
+SEVERITY_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
+ALERT_UPDATED_EVENT = "alert.updated"
+# Activity-log action name (stored as a plain string, like the email-flow actions).
+UPDATE_ALERT_ACTION = "UPDATE_ALERT"
+
+
+def _term_key(source: str, term_id, school_term_id, text: str | None) -> tuple:
+    if source == "global":
+        return ("global", term_id)
+    if source == "school" and school_term_id is not None:
+        return ("school", school_term_id)
+    return ("unlisted", normalize_term(text or ""))
+
+
+def _aware_utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+@router.post("/{event_id}/update", response_model=AlertResponse)
+async def update_alert_incident(
+    event_id: UUID,
+    body: AlertIncidentUpdate,
+    db: AsyncSession = Depends(get_db),
+    edge_device: EdgeDevice = Depends(authenticate_edge_device),
+    update_id_header: str | None = Header(default=None, alias="Update-Id"),
+    echosense_update_id: str | None = Header(default=None, alias="X-EchoSense-Update-Id"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    """Add to an incident this device already reported. Never lowers severity.
+
+    Answers right after the commit; activity log, the live "alert.updated" event and a
+    push (only when severity went up) run in the background.
+    """
+
+    # First header present wins: Update-Id, X-EchoSense-Update-Id, Idempotency-Key.
+    update_id = next(
+        (
+            value.strip()
+            for value in (update_id_header, echosense_update_id, idempotency_key)
+            if value is not None and value.strip()
+        ),
+        "",
+    )
+    if not update_id or len(update_id) > 100:
+        raise HTTPException(
+            status_code=422,
+            detail="Update-Id (or X-EchoSense-Update-Id / Idempotency-Key) header is required",
+        )
+
+    result = await db.execute(
+        select(Alert)
+        .where(Alert.event_id == event_id)
+        .options(*alert_load_options())
+        .with_for_update(of=Alert)
+    )
+    alert = result.scalar_one_or_none()
+    # Another device's alert answers exactly like a missing one.
+    if alert is None or alert.edge_device_id != edge_device.id:
+        raise HTTPException(status_code=404, detail="Alert not found")
+
+    alert_id = alert.id
+    already_applied = await db.scalar(
+        select(AlertUpdateRecord.id).where(
+            AlertUpdateRecord.alert_id == alert_id, AlertUpdateRecord.update_id == update_id
+        )
+    )
+    if already_applied is not None:
+        # A retry of an update already applied: answer the current state, change nothing.
+        await db.rollback()
+        return hydrate_alert(await _reload_alert(db, alert_id))
+
+    previous_severity = (alert.severity or "LOW").upper()
+    new_severity = previous_severity
+    if body.severity is not None and SEVERITY_RANK[body.severity.value] > SEVERITY_RANK.get(
+        previous_severity, 0
+    ):
+        new_severity = body.severity.value
+    severity_increased = new_severity != previous_severity
+
+    existing_keys = {
+        _term_key(term.source, term.term_id, term.school_term_id, term.matched_text)
+        for term in alert.matched_terms
+    }
+    added_terms = 0
+    for item in await resolve_matched_terms(body.added_terms, db, alert.school_id):
+        key = _term_key(
+            item.source,
+            item.dictionary_term.term_id if item.dictionary_term is not None else None,
+            item.school_term.id if item.school_term is not None else None,
+            item.matched_text,
+        )
+        if key in existing_keys:
+            continue
+        existing_keys.add(key)
+        added_terms += 1
+        alert.matched_terms.append(
+            AlertMatchedTerm(
+                source=item.source,
+                dictionary_term=item.dictionary_term,
+                school_term=item.school_term,
+                reported_language=item.reported_language,
+                matched_text=item.matched_text,
+                match_type=item.match_type,
+            )
+        )
+    if body.added_evidence:
+        alert.monitored_word_occurrences = list(alert.monitored_word_occurrences or []) + list(
+            body.added_evidence
+        )
+
+    if added_terms:
+        alert.monitored_word_detected = True
+
+    observed_at = _aware_utc(body.observed_at)
+    if alert.event_end_timestamp is None or observed_at > _aware_utc(alert.event_end_timestamp):
+        if alert.event_start_timestamp is None or observed_at >= _aware_utc(
+            alert.event_start_timestamp
+        ):
+            alert.event_end_timestamp = observed_at
+
+    alert.occurrence_count = body.occurrence_count
+    alert.severity = new_severity
+    if body.reason is not None:
+        alert.update_reason = body.reason
+    alert.updated_at = datetime.now(timezone.utc)
+    push_after = severity_increased and not alert.needs_review
+    if push_after:
+        alert.push_status = "pending"
+        alert.push_last_error = None
+    db.add(AlertUpdateRecord(alert_id=alert_id, update_id=update_id))
+    try:
+        await db.commit()
+    except IntegrityError:
+        # The same Update-Id raced in from a retry: the first one won.
+        await db.rollback()
+        return hydrate_alert(await _reload_alert(db, alert_id))
+
+    spawn(
+        deliver_alert_update(
+            alert_id,
+            update_id=update_id,
+            device_code=edge_device.device_code,
+            previous_severity=previous_severity,
+            added_terms=added_terms,
+            push=push_after,
+        ),
+        name=f"alert-update-{alert_id}",
+    )
+    return hydrate_alert(await _reload_alert(db, alert_id))
+
+
+async def _reload_alert(db: AsyncSession, alert_id: int) -> Alert:
+    result = await db.execute(
+        select(Alert)
+        .where(Alert.id == alert_id)
+        .options(*alert_load_options())
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one()
+
+
+async def deliver_alert_update(
+    alert_id: int,
+    *,
+    update_id: str,
+    device_code: str,
+    previous_severity: str,
+    added_terms: int,
+    push: bool,
+) -> None:
+    """Background work for an applied update, with its own sessions. Never raises."""
+
+    try:
+        async with AsyncSessionLocal() as db:
+            alert = await _reload_alert(db, alert_id)
+            await record_audit_event(
+                db,
+                None,
+                UPDATE_ALERT_ACTION,
+                AuditResource.ALERT,
+                AuditStatus.SUCCESS,
+                actor_role="device",
+                resource_id=alert.id,
+                target=alert.classroom_name_snapshot or alert.location,
+                description="Device updated an ongoing incident.",
+                # Counts and levels only: never the words or the transcript.
+                metadata={
+                    "update_id": update_id,
+                    "device_code": device_code,
+                    "previous_severity": previous_severity,
+                    "new_severity": alert.severity,
+                    "occurrence_count": alert.occurrence_count,
+                    "added_terms": added_terms,
+                },
+                school_id=alert.school_id,
+            )
+            await db.commit()
+    except Exception as exc:
+        logger.error(
+            "[ALERT_UPDATE] alert_id=%s activity log failed reason=%s",
+            alert_id,
+            type(exc).__name__,
+        )
+
+    try:
+        async with AsyncSessionLocal() as db:
+            alert = await _reload_alert(db, alert_id)
+            viewers = await alert_viewer_ids(
+                db, school_id=alert.school_id, classroom_id=alert.classroom_id
+            )
+            # Hydrate last: it rewrites JSON columns in place, so no query may follow.
+            state = AlertResponse.model_validate(hydrate_alert(alert)).model_dump(mode="json")
+            for user_id in viewers:
+                hub.publish(user_id, ALERT_UPDATED_EVENT, state)
+    except Exception as exc:
+        logger.error(
+            "[ALERT_UPDATE] alert_id=%s live event failed reason=%s",
+            alert_id,
+            type(exc).__name__,
+            exc_info=exc,
+        )
+
+    if not push:
+        return
+    try:
+        async with AsyncSessionLocal() as db:
+            alert = await _reload_alert(db, alert_id)
+            if alert.push_status == "pending":
+                await _push_alert(db, alert)
+    except Exception as exc:
+        logger.error(
+            "[ALERT_UPDATE] alert_id=%s push failed reason=%s",
+            alert_id,
+            type(exc).__name__,
+        )
+        await _mark_delivery_failed(alert_id)
 
 
 async def notify_new_alert(db: AsyncSession, alert: Alert) -> None:

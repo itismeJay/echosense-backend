@@ -245,6 +245,10 @@ class Alert(Base):
     # Migration 0029: when the one unacknowledged-alert reminder went out.
     reminder_sent_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+    # Migration 0031: incident updates from the same device (POST /alerts/{event_id}/update).
+    occurrence_count = Column(Integer, nullable=True)
+    update_reason = Column(String(200), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=True)
 
     # Rich evidence from the edge device (all nullable for backward compat)
     transcribed_text = Column(String, nullable=True)
@@ -303,3 +307,22 @@ class Alert(Base):
     @property
     def school_name(self) -> str | None:
         return self.school_name_snapshot
+
+
+class AlertUpdateRecord(Base):
+    """One applied incident update; (alert_id, update_id) makes retries no-ops."""
+
+    __tablename__ = "alert_updates"
+    __table_args__ = (
+        UniqueConstraint("alert_id", "update_id", name="uq_alert_updates_alert_id_update_id"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    alert_id = Column(
+        Integer,
+        ForeignKey("alerts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    update_id = Column(String(100), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
