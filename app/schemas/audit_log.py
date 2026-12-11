@@ -17,8 +17,6 @@ class AuditLogOut(BaseModel):
     done_at: Optional[datetime] = None
     done_by_user_id: Optional[str] = None
     done_by_email: Optional[str] = None
-    # The actor's current name, looked up when the page is read (not stored in the log).
-    done_by_full_name: Optional[str] = None
     done_by_role: Optional[str] = None
     action_done: str
     affected_item_type: str
@@ -31,6 +29,8 @@ class AuditLogOut(BaseModel):
     request_id: Optional[str] = None
     extra_details: Dict[str, Any] = Field(default_factory=dict)
     saved_at: Optional[datetime] = None
+    # The actor's current name, looked up when the page is read (not stored in the log).
+    done_by_full_name: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
