@@ -9,9 +9,12 @@ through the web dashboard, mobile push and email.
 
 | Service | URL |
 | --- | --- |
-| API (Render) | https://echosense-backend-75h3.onrender.com |
-| API docs (Swagger) | https://echosense-backend-75h3.onrender.com/docs |
+| API (Render) | https://echosense-backend-1.onrender.com |
+| API docs (Swagger) | https://echosense-backend-1.onrender.com/docs |
 | Dashboard + landing page (Vercel) | https://echosense-frontend.vercel.app |
+
+The API runs on Render in the Singapore region, next to its Neon PostgreSQL database in
+`ap-southeast-1` (Singapore).
 
 ## Repositories
 
@@ -68,6 +71,9 @@ Edge box ──(device key)──► EchoSense API (FastAPI, Render) ──► N
 
 **Alerts** (`/alerts`)
 - Event ingest from authenticated edge devices with severity, evidence and matched terms.
+- Incident updates (`POST /alerts/{event_id}/update`, `Update-Id` header): the same device adds
+  terms/evidence, sets the occurrence count and can raise (never lower) severity; live
+  `alert.updated` event, push only when severity rises.
 - Review workflow (`active` → reviewed outcomes, `needs_review`, `action_needed`), acknowledgement
   tracking.
 - Analytics: summary, categories, top words, room risk.
@@ -186,7 +192,7 @@ ElevenLabs is not used by this backend; no ElevenLabs variables are read here.
 ## API docs
 
 Interactive Swagger UI at `/docs` (ReDoc at `/redoc`), e.g.
-https://echosense-backend-75h3.onrender.com/docs.
+https://echosense-backend-1.onrender.com/docs.
 
 ## Deployment
 

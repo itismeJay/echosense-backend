@@ -77,3 +77,11 @@ clears both codes. `/devices/{id}/move` (same school only), `/remove` (revokes t
 needs a super-admin `/reset` before reuse) and `/reset` (new codes, key revoked) are audited.
 Wrong codes are throttled per device, user and IP (`DEVICE_CLAIM_*` settings).
 Key auth (`authenticate_edge_device`) accepts only `claim_state='active'` devices.
+
+**Incident updates** (migration 0031): `POST /alerts/{event_id}/update` (device auth, `Update-Id`
+header required) updates an alert from the same device only (404 otherwise): merges
+`added_terms`/`added_evidence`, sets `occurrence_count`, raises `severity` only when higher,
+sets `update_reason`/`updated_at`. A repeated `Update-Id` (table `alert_updates`) changes nothing.
+After the commit, in the background: activity log `UPDATE_ALERT`, SSE `alert.updated` (full alert
+state) to everyone who can see the alert, and a push only when severity went up (never for
+`needs_review`).
