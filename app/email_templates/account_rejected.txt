@@ -1,0 +1,12 @@
+EchoSense
+
+Hi {{ name }},
+
+Your request to join EchoSense{% if school_name %} at {{ school_name }}{% endif %} was not approved.
+{% if reason %}
+Reason: {{ reason }}
+{% endif %}
+If you think this is a mistake, contact your school's EchoSense administrator.
+
+--
+EchoSense · DNSC

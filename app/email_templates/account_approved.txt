@@ -1,0 +1,10 @@
+EchoSense
+
+Hi {{ name }},
+
+Your EchoSense account{% if school_name %} at {{ school_name }}{% endif %} was approved. You can now sign in as {{ role_label }}.
+
+Sign in: {{ button_url }}
+
+--
+EchoSense · DNSC

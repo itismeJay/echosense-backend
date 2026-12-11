@@ -1,0 +1,14 @@
+EchoSense
+
+Hi {{ name }},
+
+Thanks for signing up for EchoSense{% if school_name %} at {{ school_name }}{% endif %}.
+
+1. Verify your email: {{ button_url }}
+2. An administrator at your school then reviews your request. We will email you when your account is approved.
+
+{{ expiry_note }}
+{{ ignore_note }}
+
+--
+EchoSense · DNSC

@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     LOGIN_MAX_FAILURES_PER_ACCOUNT: int = 5
     LOGIN_MAX_FAILURES_PER_IP: int = 30
     LOGIN_FAILURE_WINDOW_SECONDS: int = 900
+    # POST /auth/signup: every attempt counts (good or bad school code), per IP and email.
+    SIGNUP_RATE_LIMIT_ENABLED: bool = True
+    SIGNUP_MAX_PER_IP: int = 10
+    SIGNUP_MAX_PER_EMAIL: int = 3
+    SIGNUP_WINDOW_SECONDS: int = 3600
     # Wrong QR setup codes allowed per window before claim/activate answer 429.
     DEVICE_CLAIM_RATE_LIMIT_ENABLED: bool = True
     DEVICE_CLAIM_MAX_FAILURES_PER_DEVICE: int = 5

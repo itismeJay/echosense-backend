@@ -216,6 +216,14 @@ def _utc_datetime(value: Optional[datetime]) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _actor_role(actor: User) -> Optional[str]:
+    # A super admin's stored role is a school role (usually "admin"); record the
+    # platform role so their actions are not labelled as a school administrator's.
+    if getattr(actor, "is_super_admin", False):
+        return "super_admin"
+    return actor.role
+
+
 async def record_audit_event(
     db: AsyncSession,
     request: Optional[Request],
@@ -259,7 +267,7 @@ async def record_audit_event(
             320,
         ),
         done_by_role=_sanitise_text(
-            actor.role if actor is not None else actor_role,
+            _actor_role(actor) if actor is not None else actor_role,
             50,
         ),
         school_id=resolved_school_id,

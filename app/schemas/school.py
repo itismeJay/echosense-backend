@@ -51,8 +51,14 @@ class SchoolResponse(BaseModel):
     id: UUID
     name: str
     is_active: bool
+    join_code: str
     created_at: datetime
     updated_at: datetime
+
+
+class JoinCodeResponse(BaseModel):
+    school_id: UUID
+    join_code: str
 
 
 class SchoolUserCounts(BaseModel):

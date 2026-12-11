@@ -8,9 +8,14 @@ from sqlalchemy.exc import IntegrityError
 from jose import jwt, JWTError
 from passlib.context import CryptContext
 from app.config import settings
-from app.database import get_db
-from app.models.user import User
-from app.models.school import School
+from app.database import AsyncSessionLocal, get_db
+from app.models.user import (
+    ACCOUNT_PENDING,
+    ACCOUNT_REJECTED,
+    PENDING_ROLE,
+    User,
+)
+from app.models.school import School, normalize_join_code
 from app.models.user_token import ACTIVATION, PASSWORD_RESET
 from app.schemas.user import (
     EMAIL_PATTERN,
@@ -22,6 +27,7 @@ from app.schemas.user import (
     MessageResponse,
     RegisterRequest,
     ResetPasswordRequest,
+    SignupRequest,
     TokenResponse,
     UserCreatedOut,
     UserOut,
@@ -51,6 +57,7 @@ from app.services.audit import (
     record_audit_event,
 )
 from app.services.login_rate_limit import login_rate_limiter
+from app.services.signup_rate_limit import signup_rate_limiter
 from app.services.school_access import is_global_admin
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
@@ -62,6 +69,12 @@ ALERT_REVIEWER_ROLES = frozenset({"admin", "staff", "counselor"})
 REPORT_VIEWER_ROLES = frozenset({"admin", "counselor"})
 PASSWORD_CHANGE_REQUIRED = "password_change_required"
 SCHOOL_INACTIVE = "school_inactive"
+APPROVAL_PENDING = "approval_pending"
+ACCOUNT_REJECTED_DETAIL = "account_rejected"
+SIGNUP_MESSAGE = (
+    "Check your email for a link to verify your address. "
+    "An administrator at your school then approves your account."
+)
 FORGOT_PASSWORD_MESSAGE = (
     "If an account exists for that email, a password reset link has been sent."
 )
@@ -75,6 +88,11 @@ class AccountAuditAction:
     EMAIL_VERIFIED = "EMAIL_VERIFIED"
     FORGOT_PASSWORD_REQUESTED = "FORGOT_PASSWORD_REQUESTED"
     PASSWORD_RESET = "PASSWORD_RESET"
+    SIGNUP_REQUESTED = "SIGNUP_REQUESTED"
+    APPROVE_USER = "APPROVE_USER"
+    REJECT_USER = "REJECT_USER"
+    UPDATE_USER = "UPDATE_USER"
+    REGENERATE_JOIN_CODE = "REGENERATE_JOIN_CODE"
 
 
 def belongs_to_inactive_school(user: User) -> bool:
@@ -172,6 +190,7 @@ async def create_user_account(
     temporary_password = generate_strong_temporary_password()
     user = User(
         email=body.email,
+        full_name=body.full_name,
         hashed_password=pwd_context.hash(temporary_password),
         role=body.role,
         school_id=school_id,
@@ -285,12 +304,17 @@ async def get_authenticated_user(
     # Also revokes tokens issued before the school was deactivated.
     if belongs_to_inactive_school(user):
         raise HTTPException(status_code=403, detail=SCHOOL_INACTIVE)
+    if user.account_status == ACCOUNT_REJECTED:
+        raise HTTPException(status_code=403, detail=ACCOUNT_REJECTED_DETAIL)
     return user
 
 
 async def get_current_user(user: User = Depends(get_authenticated_user)) -> User:
     if user.must_change_password:
         raise HTTPException(status_code=403, detail=PASSWORD_CHANGE_REQUIRED)
+    # A self-signup sees nothing but /auth/me (its waiting state) until approved.
+    if user.account_status == ACCOUNT_PENDING:
+        raise HTTPException(status_code=403, detail=APPROVAL_PENDING)
     return user
 
 
@@ -429,12 +453,21 @@ async def login(
         await db.commit()
         raise HTTPException(status_code=403, detail=SCHOOL_INACTIVE)
 
+    if user.account_status == ACCOUNT_REJECTED:
+        await _login_refused(db, request, user, "ACCOUNT_REJECTED")
+        raise api_error(
+            403,
+            "ACCOUNT_REJECTED",
+            "Your sign-up was not approved. Contact your school's administrator.",
+        )
     if not user.email_verified:
         await _login_refused(db, request, user, "EMAIL_NOT_VERIFIED")
         raise api_error(
             403,
             "EMAIL_NOT_VERIFIED",
-            "Activate your account with the link in your welcome email first.",
+            "Verify your email with the link we sent you first."
+            if user.account_status == ACCOUNT_PENDING
+            else "Activate your account with the link in your welcome email first.",
         )
     if (
         user.must_change_password
@@ -547,6 +580,7 @@ async def verify_email(
 ):
     user = await consume_token(db, body.token, ACTIVATION)
     user.email_verified = True
+    pending = user.account_status == ACCOUNT_PENDING
     await record_audit_event(
         db,
         request,
@@ -555,9 +589,28 @@ async def verify_email(
         AuditStatus.SUCCESS,
         actor=user,
         resource_id=user.id,
-        description="User activated their account from the welcome email.",
+        description=(
+            "Self-signup verified their email; waiting for approval."
+            if pending
+            else "User activated their account from the welcome email."
+        ),
+        school_id=user.school_id,
     )
     await db.commit()
+    if pending:
+        await notify(
+            await admin_ids_for_school(db, user.school_id),
+            NotificationType.SIGNUP_PENDING,
+            "New sign-up waiting for approval",
+            f"{user.full_name or user.email} ({user.email}) asked to join your school.",
+            link="/users?tab=pending",
+        )
+        return MessageResponse(
+            message=(
+                "Your email is verified. An administrator at your school must approve "
+                "your account before you can use EchoSense."
+            )
+        )
     return MessageResponse(
         message="Your account is active. Sign in with the temporary password from your email."
     )
@@ -660,3 +713,122 @@ async def register(
     current_user: User = Depends(require_admin),
 ):
     return await create_user_account(request, body, db, current_user, school_id)
+
+
+async def _send_signup_verification(user_id: int, raw_token: str) -> None:
+    async with AsyncSessionLocal() as db:
+        user = await db.get(User, user_id)
+        if user is None:
+            return
+        school = await db.get(School, user.school_id) if user.school_id else None
+        await email_service.send_email(
+            user.email,
+            email_service.signup_verification(
+                user.full_name or email_service.display_name(user.email),
+                raw_token,
+                school.name if school is not None else None,
+            ),
+            template="signup_verification",
+        )
+
+
+@router.post("/signup", response_model=MessageResponse, status_code=202)
+async def signup(
+    request: Request,
+    body: SignupRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    """Public self-signup with a school's join code. The account waits for approval.
+
+    The answer is the same whether or not the email already has an account.
+    """
+
+    client_ip = extract_ip_address(request)
+    retry_after = signup_rate_limiter.hit(body.email, client_ip)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many sign-up attempts. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    check_password_strength(body.password)
+    school = await db.scalar(
+        select(School).where(School.join_code == normalize_join_code(body.school_code))
+    )
+    if school is None or not school.is_active:
+        raise api_error(
+            400,
+            "SIGNUP_INVALID",
+            "We could not sign you up with that school code. Check it with your school.",
+        )
+
+    existing = await db.scalar(select(User).where(func.lower(User.email) == body.email).limit(1))
+    if existing is not None:
+        # Same answer as a new sign-up. Only an unverified sign-up for the same school
+        # gets a fresh verification link (earlier links stop working).
+        resend = (
+            existing.account_status == ACCOUNT_PENDING
+            and not existing.email_verified
+            and existing.school_id == school.id
+        )
+        raw_token = await issue_token(db, existing, ACTIVATION) if resend else None
+        await record_audit_event(
+            db,
+            request,
+            AccountAuditAction.SIGNUP_REQUESTED,
+            AuditResource.AUTHENTICATION,
+            AuditStatus.SUCCESS if resend else AuditStatus.FAILURE,
+            actor_email=body.email,
+            resource_id=existing.id,
+            target=body.email,
+            description=(
+                "Self-signup repeated; a new verification link was sent."
+                if resend
+                else "Self-signup refused: the email already has an account."
+            ),
+            metadata={"reason": "verification_resent" if resend else "email_taken"},
+            school_id=school.id,
+        )
+        await db.commit()
+        if raw_token is not None:
+            background_tasks.add_task(_send_signup_verification, existing.id, raw_token)
+        return MessageResponse(message=SIGNUP_MESSAGE)
+
+    user = User(
+        email=body.email,
+        full_name=body.full_name,
+        hashed_password=pwd_context.hash(body.password),
+        role=PENDING_ROLE,
+        school_id=school.id,
+        is_super_admin=False,
+        must_change_password=False,
+        email_verified=False,
+        account_status=ACCOUNT_PENDING,
+        notify_low=False,
+        notify_medium=False,
+        notify_high=False,
+    )
+    db.add(user)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        return MessageResponse(message=SIGNUP_MESSAGE)
+    raw_token = await issue_token(db, user, ACTIVATION)
+    await record_audit_event(
+        db,
+        request,
+        AccountAuditAction.SIGNUP_REQUESTED,
+        AuditResource.AUTHENTICATION,
+        AuditStatus.SUCCESS,
+        actor=user,
+        resource_id=user.id,
+        target=user.email,
+        description="Someone signed up with the school's join code; waiting for approval.",
+        metadata={"full_name": user.full_name},
+        school_id=school.id,
+    )
+    await db.commit()
+    background_tasks.add_task(_send_signup_verification, user.id, raw_token)
+    return MessageResponse(message=SIGNUP_MESSAGE)

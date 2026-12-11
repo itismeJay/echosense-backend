@@ -111,6 +111,47 @@ def password_changed(email: str, changed_at: datetime) -> RenderedEmail:
     )
 
 
+def signup_verification(name: str, token: str, school_name: str | None) -> RenderedEmail:
+    return render(
+        "signup_verification",
+        subject="Verify your EchoSense email",
+        heading="Verify your email",
+        name=name,
+        school_name=school_name,
+        button_url=frontend_url(f"/verify-email?token={token}"),
+        button_label="Verify my email",
+        expiry_note="This link expires in 24 hours and works once.",
+    )
+
+
+ROLE_LABELS = {"staff": "a teacher", "counselor": "a counselor", "admin": "an administrator"}
+
+
+def account_approved(name: str, role: str, school_name: str | None) -> RenderedEmail:
+    return render(
+        "account_approved",
+        subject="Your EchoSense account was approved",
+        heading="Your account was approved",
+        name=name,
+        school_name=school_name,
+        role_label=ROLE_LABELS.get(role, role),
+        button_url=frontend_url("/login"),
+        button_label="Sign in",
+    )
+
+
+def account_rejected(name: str, school_name: str | None, reason: str | None) -> RenderedEmail:
+    return render(
+        "account_rejected",
+        subject="Your EchoSense sign-up was not approved",
+        heading="Your sign-up was not approved",
+        name=name,
+        school_name=school_name,
+        reason=reason,
+        ignore_note="",
+    )
+
+
 async def send_email(to_email: str, message: RenderedEmail, *, template: str) -> EmailResult:
     if not settings.BREVO_API_KEY or not settings.EMAIL_FROM:
         logger.info("[EMAIL] email skipped template=%s reason=not_configured", template)

@@ -1,0 +1,4 @@
+{% extends "base.html" %}
+{% block content %}
+<p style="margin:0 0 16px 0;font-size:16px;line-height:24px;">Your EchoSense account{% if school_name %} at {{ school_name }}{% endif %} was approved. You can now sign in as <strong>{{ role_label }}</strong>.</p>
+{% endblock %}

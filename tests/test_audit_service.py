@@ -160,3 +160,40 @@ async def test_database_rejects_audit_update_delete_and_truncate():
             await session.execute(select(AuditLog).where(AuditLog.id == event_id))
         ).scalar_one()
         assert event.result == "FAILURE"
+
+
+class _RecordingSession:
+    def __init__(self):
+        self.added = []
+
+    def add(self, item):
+        self.added.append(item)
+
+    async def flush(self):
+        return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_super_admin", "role", "expected"),
+    [(True, "admin", "super_admin"), (False, "admin", "admin"), (False, "staff", "staff")],
+)
+async def test_actor_role_records_super_admin_not_school_role(is_super_admin, role, expected):
+    from app.models.user import User
+
+    actor = User(
+        id=7, email="actor@example.test", role=role, is_super_admin=is_super_admin, school_id=3
+    )
+    session = _RecordingSession()
+
+    event = await record_audit_event(
+        session,
+        _request(),
+        AuditAction.CREATE_USER,
+        AuditResource.USER,
+        AuditStatus.SUCCESS,
+        actor=actor,
+    )
+
+    assert event.done_by_role == expected
+    assert event.school_id == 3

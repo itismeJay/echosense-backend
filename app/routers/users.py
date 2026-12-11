@@ -4,8 +4,18 @@ from sqlalchemy import select
 from typing import List
 from uuid import UUID
 from app.database import get_db
-from app.models.user import User
+from app.models.school import School
+from app.models.user import (
+    ACCOUNT_ACTIVE,
+    ACCOUNT_PENDING,
+    ACCOUNT_REJECTED,
+    User,
+    role_notification_defaults,
+)
 from app.schemas.user import (
+    ApproveUserRequest,
+    RejectUserRequest,
+    UserUpdate,
     NotificationRecipientAudit,
     PasswordResetResponse,
     ProviderTestDryRunRequest,
@@ -34,7 +44,9 @@ from app.services.account_tokens import (
     api_error,
     generate_strong_temporary_password,
     issue_token,
+    revoke_tokens,
 )
+from app.services import email as email_service
 from app.services.notification_service import NotificationType, notify
 from app.services.classroom_teachers import (
     classroom_ids_by_user,
@@ -154,7 +166,8 @@ async def get_users(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    query = select(User).order_by(User.email)
+    # Self-signups waiting for approval (or rejected) are listed by GET /users/pending.
+    query = select(User).where(User.account_status == ACCOUNT_ACTIVE).order_by(User.email)
     if not is_global_admin(current_user) and current_user.school_id is None:
         raise HTTPException(status_code=403, detail="Administrator is not assigned to a school")
     scoped = resolve_school_scope(current_user, school_id)
@@ -163,6 +176,170 @@ async def get_users(
     users = list((await db.execute(query)).scalars().all())
     rooms = await classroom_ids_by_user(db, [user.id for user in users])
     return [_user_out(user, rooms.get(user.id)) for user in users]
+
+
+@router.get("/pending", response_model=List[UserOut])
+async def get_pending_users(
+    school_id: UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Self-signups waiting for approval (oldest first); email_verified shows who verified."""
+
+    if not is_global_admin(current_user) and current_user.school_id is None:
+        raise HTTPException(status_code=403, detail="Administrator is not assigned to a school")
+    query = select(User).where(User.account_status == ACCOUNT_PENDING).order_by(User.id)
+    scoped = resolve_school_scope(current_user, school_id)
+    if scoped is not None:
+        query = query.where(User.school_id == scoped)
+    return [_user_out(user) for user in (await db.execute(query)).scalars().all()]
+
+
+async def _pending_user(db: AsyncSession, current_user: User, user_id: int) -> User:
+    user = await _managed_user(db, current_user, user_id)
+    if user.account_status != ACCOUNT_PENDING:
+        raise api_error(409, "NOT_PENDING", "This account is not waiting for approval.")
+    return user
+
+
+async def _school_name(db: AsyncSession, school_id) -> str | None:
+    school = await db.get(School, school_id) if school_id is not None else None
+    return school.name if school is not None else None
+
+
+def _name(user: User) -> str:
+    return user.full_name or email_service.display_name(user.email)
+
+
+@router.post("/{user_id}/approve", response_model=UserOut)
+async def approve_user(
+    request: Request,
+    user_id: int,
+    body: ApproveUserRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Approve a verified self-signup as a teacher (with classrooms) or counselor."""
+
+    user = await _pending_user(db, current_user, user_id)
+    if not user.email_verified:
+        raise api_error(409, "EMAIL_NOT_VERIFIED", "This person has not verified their email yet.")
+    user.role = body.role
+    user.account_status = ACCOUNT_ACTIVE
+    for field, value in role_notification_defaults(body.role).items():
+        setattr(user, field, value)
+    added: list = []
+    if body.role == "staff" and body.classroom_ids:
+        added, _ = await set_teacher_classrooms(db, user, body.classroom_ids)
+    await record_audit_event(
+        db,
+        request,
+        AccountAuditAction.APPROVE_USER,
+        AuditResource.USER,
+        AuditStatus.SUCCESS,
+        actor=current_user,
+        resource_id=user.id,
+        target=user.email,
+        description="Administrator approved a self-signup.",
+        metadata={"role": user.role, "classroom_ids": [str(item) for item in added]},
+        school_id=user.school_id,
+    )
+    await db.commit()
+    await db.refresh(user)
+    await email_service.send_email(
+        user.email,
+        email_service.account_approved(
+            _name(user), user.role, await _school_name(db, user.school_id)
+        ),
+        template="account_approved",
+    )
+    await notify(
+        [user.id],
+        NotificationType.ACCOUNT_APPROVED,
+        "Your account was approved",
+        "Welcome to EchoSense. You can now see your school's alerts.",
+        link="/alerts",
+    )
+    rooms = await classroom_ids_by_user(db, [user.id])
+    return _user_out(user, rooms.get(user.id))
+
+
+@router.post("/{user_id}/reject", response_model=UserOut)
+async def reject_user(
+    request: Request,
+    user_id: int,
+    body: RejectUserRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Reject a self-signup. The account stays (rejected) so the email cannot sign up
+    again; DELETE /users/{id} removes it."""
+
+    user = await _pending_user(db, current_user, user_id)
+    reason = None
+    if body is not None and body.reason:
+        reason = " ".join(body.reason.split()) or None
+    user.account_status = ACCOUNT_REJECTED
+    await revoke_tokens(db, user.id, ACTIVATION)
+    await record_audit_event(
+        db,
+        request,
+        AccountAuditAction.REJECT_USER,
+        AuditResource.USER,
+        AuditStatus.SUCCESS,
+        actor=current_user,
+        resource_id=user.id,
+        target=user.email,
+        description="Administrator rejected a self-signup.",
+        metadata={"reason": reason},
+        school_id=user.school_id,
+    )
+    await db.commit()
+    await db.refresh(user)
+    await email_service.send_email(
+        user.email,
+        email_service.account_rejected(_name(user), await _school_name(db, user.school_id), reason),
+        template="account_rejected",
+    )
+    return _user_out(user)
+
+
+@router.patch("/{user_id}", response_model=UserOut)
+async def update_user(
+    request: Request,
+    user_id: int,
+    body: UserUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Edit a user's details (full_name). Administrators may also edit their own."""
+
+    if user_id == current_user.id:
+        user = current_user
+    else:
+        user = await _managed_user(db, current_user, user_id)
+    changes = body.model_dump(exclude_unset=True)
+    previous = {field: getattr(user, field) for field in changes}
+    for field, value in changes.items():
+        setattr(user, field, value)
+    if previous != changes:
+        await record_audit_event(
+            db,
+            request,
+            AccountAuditAction.UPDATE_USER,
+            AuditResource.USER,
+            AuditStatus.SUCCESS,
+            actor=current_user,
+            resource_id=user.id,
+            target=user.email,
+            description="Administrator updated a user's details.",
+            metadata={"previous_values": previous, "new_values": changes},
+            school_id=user.school_id,
+        )
+    await db.commit()
+    await db.refresh(user)
+    rooms = await classroom_ids_by_user(db, [user.id])
+    return _user_out(user, rooms.get(user.id))
 
 
 def _user_out(user: User, classroom_ids=None) -> UserOut:
