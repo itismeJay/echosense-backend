@@ -25,6 +25,7 @@ from app.schemas.user import (
     ForgotPasswordRequest,
     LoginRequest,
     MessageResponse,
+    VerifyEmailResponse,
     RegisterRequest,
     ResetPasswordRequest,
     SignupRequest,
@@ -572,7 +573,7 @@ async def announce_password_changed(user: User, body: str) -> None:
     await notify([user.id], NotificationType.PASSWORD_CHANGED, "Password changed", body)
 
 
-@router.post("/verify-email", response_model=MessageResponse)
+@router.post("/verify-email", response_model=VerifyEmailResponse)
 async def verify_email(
     request: Request,
     body: VerifyEmailRequest,
@@ -603,16 +604,18 @@ async def verify_email(
             NotificationType.SIGNUP_PENDING,
             "New sign-up waiting for approval",
             f"{user.full_name or user.email} ({user.email}) asked to join your school.",
-            link="/users?tab=pending",
+            link="/people/pending",
         )
-        return MessageResponse(
+        return VerifyEmailResponse(
+            status=ACCOUNT_PENDING,
             message=(
                 "Your email is verified. An administrator at your school must approve "
                 "your account before you can use EchoSense."
-            )
+            ),
         )
-    return MessageResponse(
-        message="Your account is active. Sign in with the temporary password from your email."
+    return VerifyEmailResponse(
+        status=user.account_status,
+        message="Your account is active. Sign in with the temporary password from your email.",
     )
 
 

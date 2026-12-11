@@ -15,7 +15,7 @@ from app.database import get_db
 from app.models.audit_log import AuditLog
 from app.models.user import User
 from app.routers.auth import require_admin
-from app.schemas.audit_log import AuditLogPage
+from app.schemas.audit_log import AuditLogOut, AuditLogPage
 from app.services.audit import (
     AuditAction,
     AuditResource,
@@ -171,7 +171,19 @@ async def get_audit_logs(
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
-    items = result.scalars().all()
+    items = [AuditLogOut.model_validate(row) for row in result.scalars().all()]
+    actor_ids = {row.done_by_user_id for row in items if row.done_by_user_id}
+    if actor_ids:
+        names = dict(
+            (
+                await db.execute(
+                    select(User.id, User.full_name).where(User.id.in_([int(i) for i in actor_ids]))
+                )
+            ).all()
+        )
+        for row in items:
+            if row.done_by_user_id:
+                row.done_by_full_name = names.get(int(row.done_by_user_id))
     return AuditLogPage(
         items=items,
         page=page,

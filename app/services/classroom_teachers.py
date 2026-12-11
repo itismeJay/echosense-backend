@@ -43,14 +43,14 @@ async def teachers_by_classroom(
     if not ids:
         return {}
     rows = await db.execute(
-        select(ClassroomTeacher.classroom_id, User.id, User.email)
+        select(ClassroomTeacher.classroom_id, User.id, User.email, User.full_name)
         .join(User, User.id == ClassroomTeacher.user_id)
         .where(ClassroomTeacher.classroom_id.in_(ids))
         .order_by(User.email)
     )
     found: dict[UUID, list[dict]] = defaultdict(list)
-    for classroom_id, user_id, email in rows.all():
-        found[classroom_id].append({"id": str(user_id), "email": email})
+    for classroom_id, user_id, email, full_name in rows.all():
+        found[classroom_id].append({"id": str(user_id), "email": email, "full_name": full_name})
     return dict(found)
 
 
