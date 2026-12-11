@@ -18,6 +18,20 @@ def normalize_email(value: str) -> str:
     return value.strip().lower()
 
 
+FULL_NAME_MAX_LENGTH = 120
+
+
+def normalize_full_name(value: str | None) -> str | None:
+    """Collapse whitespace; blank means no name."""
+
+    if value is None:
+        return None
+    normalized = " ".join(value.split())
+    if len(normalized) > FULL_NAME_MAX_LENGTH:
+        raise ValueError(f"full_name must be at most {FULL_NAME_MAX_LENGTH} characters")
+    return normalized or None
+
+
 def validate_new_password(value: str) -> str:
     if len(value) < PASSWORD_MIN_LENGTH:
         raise ValueError(f"password must be at least {PASSWORD_MIN_LENGTH} characters")
@@ -41,11 +55,14 @@ class UserOut(BaseModel):
 
     id: str
     email: str
+    full_name: str | None = None
     role: str
     school_id: UUID | None = None
     is_super_admin: bool = False
     must_change_password: bool = False
     email_verified: bool = True
+    # "active", or for self-signups "pending_approval" (role "pending") / "rejected".
+    account_status: str = "active"
     # Teachers only: the classrooms whose alerts they see and are pushed. Filled in by
     # the People list and the assignment endpoint; other responses leave it empty.
     classroom_ids: list[UUID] = Field(default_factory=list)
@@ -89,6 +106,7 @@ class PasswordResetResponse(BaseModel):
 
 class RegisterRequest(BaseModel):
     email: str = Field(max_length=254)
+    full_name: str | None = Field(default=None, max_length=500)
     # Ignored: the server generates a temporary password and emails it (migration 0029).
     password: str | None = None
     role: Literal["admin", "staff", "counselor"] = "staff"
@@ -104,6 +122,11 @@ class RegisterRequest(BaseModel):
             raise ValueError("email must be a valid email address")
         return normalized
 
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, value: str | None) -> str | None:
+        return normalize_full_name(value)
+
     @model_validator(mode="after")
     def validate_super_admin_role(self):
         if self.is_super_admin and self.role != "admin":
@@ -111,6 +134,74 @@ class RegisterRequest(BaseModel):
         if self.is_super_admin and self.school_id is not None:
             raise ValueError("a super admin cannot belong to a school")
         return self
+
+
+class UserUpdate(BaseModel):
+    """PATCH /users/{id}: the fields an administrator may edit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str | None = Field(default=None, max_length=500)
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, value: str | None) -> str | None:
+        return normalize_full_name(value)
+
+    @model_validator(mode="after")
+    def require_change(self):
+        if not self.model_fields_set:
+            raise ValueError("at least one field must be provided")
+        return self
+
+
+class SignupRequest(BaseModel):
+    full_name: str = Field(max_length=500)
+    email: str = Field(max_length=254)
+    # Checked in the endpoint so a weak one answers 400 WEAK_PASSWORD, like reset-password.
+    password: str = Field(max_length=1000)
+    school_code: str = Field(max_length=64)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        normalized = normalize_email(value)
+        if not EMAIL_PATTERN.fullmatch(normalized):
+            raise ValueError("email must be a valid email address")
+        return normalized
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, value: str) -> str:
+        normalized = normalize_full_name(value)
+        if normalized is None:
+            raise ValueError("full_name is required")
+        return normalized
+
+
+class ApproveUserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # "teacher" is accepted as the dashboard's name for staff.
+    role: Literal["staff", "teacher", "counselor"]
+    classroom_ids: list[UUID] = Field(default_factory=list, max_length=200)
+
+    @field_validator("role")
+    @classmethod
+    def teacher_is_staff(cls, value: str) -> str:
+        return "staff" if value == "teacher" else value
+
+    @model_validator(mode="after")
+    def rooms_only_for_teachers(self):
+        if self.role == "counselor" and self.classroom_ids:
+            raise ValueError("classroom_ids are only for teachers")
+        return self
+
+
+class RejectUserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=300)
 
 
 class UserCreatedOut(UserOut):

@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block content %}
+<p style="margin:0 0 16px 0;font-size:16px;line-height:24px;">Thanks for signing up for EchoSense{% if school_name %} at {{ school_name }}{% endif %}. Confirm that this is your email address:</p>
+<ol style="margin:0 0 16px 20px;padding:0;font-size:16px;line-height:24px;">
+  <li style="margin-bottom:6px;">Click <strong>Verify my email</strong> below.</li>
+  <li>An administrator at your school then reviews your request. We will email you when your account is approved.</li>
+</ol>
+{% endblock %}

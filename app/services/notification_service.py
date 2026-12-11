@@ -41,6 +41,8 @@ class NotificationType:
     PASSWORD_CHANGED = "password_changed"
     PASSWORD_RESET = "password_reset"
     CLASSROOMS_CHANGED = "classrooms_changed"
+    SIGNUP_PENDING = "signup_pending"
+    ACCOUNT_APPROVED = "account_approved"
 
 
 def serialize_notification(row: Notification) -> dict:

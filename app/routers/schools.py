@@ -13,8 +13,10 @@ from app.models.edge_device import EdgeDevice
 from app.models.school import School
 from app.models.school_settings import SchoolSettings
 from app.models.user import User
-from app.routers.auth import require_super_admin
+from app.models.school import generate_join_code
+from app.routers.auth import AccountAuditAction, require_admin, require_super_admin
 from app.schemas.school import (
+    JoinCodeResponse,
     SchoolCreate,
     SchoolResponse,
     SchoolSummary,
@@ -22,6 +24,7 @@ from app.schemas.school import (
     SchoolUserCounts,
 )
 from app.services.device_status import is_device_online
+from app.services.school_access import is_global_admin
 from app.services.audit import (
     AuditAction,
     AuditResource,
@@ -216,3 +219,55 @@ async def update_school(
         raise HTTPException(status_code=409, detail=DUPLICATE_SCHOOL_DETAIL) from exc
     await db.refresh(school)
     return school
+
+
+def _join_code_school_id(school_id: UUID, current_user: User) -> UUID:
+    """School admins manage their own school's code; super admins any school's."""
+
+    if not is_global_admin(current_user) and current_user.school_id != school_id:
+        raise HTTPException(status_code=403, detail="School access denied")
+    return school_id
+
+
+@router.get("/{school_id}/join-code", response_model=JoinCodeResponse)
+async def read_join_code(
+    school_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    school = await _get_school(_join_code_school_id(school_id, current_user), db)
+    return JoinCodeResponse(school_id=school.id, join_code=school.join_code)
+
+
+@router.post("/{school_id}/join-code/regenerate", response_model=JoinCodeResponse)
+async def regenerate_join_code(
+    request: Request,
+    school_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """A new random code; the old one stops working at once (pending sign-ups stay)."""
+
+    school = await _get_school(_join_code_school_id(school_id, current_user), db, for_update=True)
+    for _ in range(5):
+        code = generate_join_code()
+        taken = await db.scalar(select(School.id).where(School.join_code == code))
+        if taken is None:
+            break
+    else:  # pragma: no cover - 31^8 codes
+        raise HTTPException(status_code=503, detail="Could not generate a join code")
+    school.join_code = code
+    await record_audit_event(
+        db,
+        request,
+        AccountAuditAction.REGENERATE_JOIN_CODE,
+        AuditResource.SCHOOL,
+        AuditStatus.SUCCESS,
+        actor=current_user,
+        resource_id=school.id,
+        target=school.name,
+        description="Administrator generated a new school join code.",
+        school_id=school.id,
+    )
+    await db.commit()
+    return JoinCodeResponse(school_id=school.id, join_code=code)

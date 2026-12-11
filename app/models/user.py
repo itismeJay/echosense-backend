@@ -4,6 +4,12 @@ from sqlalchemy.orm import relationship
 
 from app.database import Base
 
+ACCOUNT_ACTIVE = "active"
+ACCOUNT_PENDING = "pending_approval"
+ACCOUNT_REJECTED = "rejected"
+# The role a self-signup holds until approval: matches no role check or recipient query.
+PENDING_ROLE = "pending"
+
 # Each role's notify_* defaults for new accounts; teachers (staff) and unknown roles get
 # low off / medium on / high on. Existing users got the same by migration 0028.
 ROLE_NOTIFICATION_DEFAULTS = {
@@ -29,6 +35,7 @@ class User(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     email = Column(String, unique=True, nullable=False, index=True)
+    full_name = Column(String(120), nullable=True)
     hashed_password = Column(String, nullable=False)
     role = Column(String, default="staff", nullable=False)
     push_token = Column(String, nullable=True)
@@ -59,5 +66,11 @@ class User(Base):
     temp_password_expires_at = Column(DateTime(timezone=True), nullable=True)
     # Set by a password reset; access tokens issued before it are refused.
     password_changed_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Migration 0032. Self-signups start 'pending_approval' (role 'pending', no data access)
+    # until a school admin approves or rejects them; everyone else is 'active'.
+    account_status = Column(
+        String(20), nullable=False, default=ACCOUNT_ACTIVE, server_default=ACCOUNT_ACTIVE
+    )
 
     school = relationship("School", back_populates="users", lazy="joined")

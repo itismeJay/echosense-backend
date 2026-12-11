@@ -78,6 +78,7 @@ from app.models.system_settings import SystemSettings  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.routers.auth import create_token, pwd_context  # noqa: E402
 from app.services import background  # noqa: E402
+from app.services.signup_rate_limit import signup_rate_limiter  # noqa: E402
 from app.services.device_auth import clear_verified_key_cache  # noqa: E402
 from app.services.device_claims import claim_rate_limiter  # noqa: E402
 from app.services.login_rate_limit import login_rate_limiter  # noqa: E402
@@ -152,9 +153,11 @@ def sent_emails(monkeypatch):
 def reset_login_rate_limiter():
     login_rate_limiter.reset()
     claim_rate_limiter.reset()
+    signup_rate_limiter.reset()
     yield
     login_rate_limiter.reset()
     claim_rate_limiter.reset()
+    signup_rate_limiter.reset()
 
 
 @pytest_asyncio.fixture(autouse=True)

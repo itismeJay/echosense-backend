@@ -85,3 +85,12 @@ sets `update_reason`/`updated_at`. A repeated `Update-Id` (table `alert_updates`
 After the commit, in the background: activity log `UPDATE_ALERT`, SSE `alert.updated` (full alert
 state) to everyone who can see the alert, and a push only when severity went up (never for
 `needs_review`).
+
+**Self-signup** (migration 0032): `users.full_name` (nullable, 120), `users.account_status`
+(`active` | `pending_approval` | `rejected`), `schools.join_code` (8 chars, unique; school admins
+read/regenerate via `/schools/{id}/join-code[/regenerate]`). `POST /auth/signup` (public, throttled
+per IP and email, `SIGNUP_*` settings) creates role `pending`, unverified, and emails a 24 h single-use
+verify link (`/verify-email?token=`, consumed by `POST /auth/verify-email`). Pending users can log in;
+`get_current_user` answers 403 `approval_pending` everywhere except `/auth/me`, change-password and
+their own notifications. Admins: `GET /users/pending`, `POST /users/{id}/approve` (staff/teacher or
+counselor + classroom_ids), `POST /users/{id}/reject`; all audited. `GET /users` lists active only.
