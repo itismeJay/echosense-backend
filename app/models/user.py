@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -72,5 +72,7 @@ class User(Base):
     account_status = Column(
         String(20), nullable=False, default=ACCOUNT_ACTIVE, server_default=ACCOUNT_ACTIVE
     )
+    # Null for accounts that existed before migration 0033 (their real date is unknown).
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
 
     school = relationship("School", back_populates="users", lazy="joined")

@@ -63,6 +63,7 @@ class UserOut(BaseModel):
     email_verified: bool = True
     # "active", or for self-signups "pending_approval" (role "pending") / "rejected".
     account_status: str = "active"
+    created_at: datetime | None = None
     # Teachers only: the classrooms whose alerts they see and are pushed. Filled in by
     # the People list and the assignment endpoint; other responses leave it empty.
     classroom_ids: list[UUID] = Field(default_factory=list)
@@ -231,6 +232,11 @@ class ResetPasswordRequest(BaseModel):
 
 class MessageResponse(BaseModel):
     message: str
+
+
+class VerifyEmailResponse(MessageResponse):
+    # The account's state after verifying: "pending_approval" or "active".
+    status: str
 
 
 class TokenResponse(BaseModel):

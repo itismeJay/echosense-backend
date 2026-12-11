@@ -426,6 +426,7 @@ async def test_api_response_uses_contract_and_audit_records_are_not_mutable(
         "request_id",
         "extra_details",
         "saved_at",
+        "done_by_full_name",
     ]
     assert item["id"].isdigit()
     assert item["done_by_user_id"].isdigit()

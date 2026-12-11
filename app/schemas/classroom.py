@@ -56,6 +56,7 @@ class ClassroomDeviceSummary(BaseModel):
 class ClassroomTeacherSummary(BaseModel):
     id: str
     email: str
+    full_name: str | None = None
 
 
 class ClassroomResponse(BaseModel):
