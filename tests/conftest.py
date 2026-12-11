@@ -77,6 +77,8 @@ from app.models.school import School  # noqa: E402
 from app.models.system_settings import SystemSettings  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.routers.auth import create_token, pwd_context  # noqa: E402
+from app.services import background  # noqa: E402
+from app.services.device_auth import clear_verified_key_cache  # noqa: E402
 from app.services.device_claims import claim_rate_limiter  # noqa: E402
 from app.services.login_rate_limit import login_rate_limiter  # noqa: E402
 
@@ -101,13 +103,26 @@ def finalized_alert_fields(event_id=None, *, trigger_type="KEYWORD", test_mode=F
 
 
 class Phase3TestClient(httpx.AsyncClient):
+    drain_background = True
+
     async def request(self, method, url, **kwargs):
         headers = dict(kwargs.pop("headers", {}) or {})
         if method.upper() == "POST" and str(url).split("?", 1)[0].rstrip("/") == "/alerts":
             body = kwargs.get("json")
             if isinstance(body, dict) and body.get("event_id") and "Idempotency-Key" not in headers:
                 headers["Idempotency-Key"] = str(body["event_id"])
-        return await super().request(method, url, headers=headers, **kwargs)
+        response = await super().request(method, url, headers=headers, **kwargs)
+        if self.drain_background:
+            # Alert delivery runs after the response; existing tests assert its outcome.
+            await background.drain()
+        return response
+
+
+@pytest.fixture(autouse=True)
+def reset_device_key_cache():
+    clear_verified_key_cache()
+    yield
+    clear_verified_key_cache()
 
 
 @pytest.fixture(autouse=True)
